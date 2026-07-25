@@ -32,15 +32,15 @@ DEEPSEEK_API_KEY='你的密钥'
 FINISH_OPENAI_COMPATIBLE_MODEL='deepseek-v4-flash'
 ```
 
-之后进入任意 Git 项目，只需执行：
+在任意目录执行即可进入界面：
 
 ```bash
 finish
 ```
 
-直接输入自然语言任务即可。分析类请求自动使用只读 Explorer；检测到修改、创建、修复或运行测试意图时，会在本轮开始前询问写入授权。交互命令包括 `/model`、`/status`、`/history`、`/clear`、`/help` 和 `/exit`。也可以用 `finish chat /path/to/project` 显式指定工作区。
+Git 项目中为可读写模式，修改文件或运行测试前会询问授权；普通目录中自动进入安全聊天模式，不开放文件和命令工具。要分析或修改项目文件，请先进入对应 Git 项目。交互命令包括 `/model`、`/status`、`/history`、`/clear`、`/help` 和 `/exit`。也可以用 `finish chat /path/to/project` 显式指定工作区。
 
-每个用户请求会创建一个可审计 Task，数据默认保存到目标项目的 `.finish/finish.db`。交互会话保留最近上下文，但 M3 前不会递归创建子智能体。
+每个用户请求会创建一个可审计 Task，数据默认保存到工作区的 `.finish/finish.db`。交互会话保留最近上下文，但 M3 前不会递归创建子智能体。
 
 ## 环境
 

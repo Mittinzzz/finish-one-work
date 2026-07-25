@@ -123,6 +123,26 @@ describe("interactive CLI", () => {
     expect(output.value).toContain("会话已结束");
   });
 
+  it("starts read-only outside Git and rejects write-intent prompts", async () => {
+    const output = new TextOutput();
+    const workspacePath = await gitWorkspace();
+    const modelEnvironmentHome = await gitWorkspace();
+    await runInteractive({
+      workspacePath,
+      databasePath: ":memory:",
+      providerId: "openai-compatible",
+      model: "offline-test-model",
+      modelEnvironmentHome,
+      input: Readable.from(["/status\n", "修复这个目录里的文件\n", "/exit\n"]),
+      output,
+      logLevel: "silent",
+    });
+    expect(output.value).toContain(`工作区：${workspacePath}`);
+    expect(output.value).toContain("模式：安全聊天（无本地工具）");
+    expect(output.value).toContain("当前目录不是 Git 仓库，不能执行写操作");
+    expect(output.value).toContain("会话已结束");
+  });
+
   it("asks for confirmation before a write-intent prompt", async () => {
     const input = new PassThrough();
     const output = new TextOutput();

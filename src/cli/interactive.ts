@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import type { RunnableRoleId } from "../agent/roles/types.js";
 import { createAppContext, type AppContext } from "../app/context.js";
 import { loadConfig, type AppConfig } from "../config/config.js";
-import { requireGitWorkspace } from "../policy/workspace-policy.js";
+import { findGitWorkspace } from "../policy/workspace-policy.js";
 import {
   ModelProviderIdSchema,
   type InternalModelMessage,
@@ -199,7 +199,11 @@ function taskTitle(prompt: string): string {
   return shorten(prompt, 60) || "交互式任务";
 }
 
-function createConversationTask(context: AppContext, prompt: string): string {
+function createConversationTask(
+  context: AppContext,
+  prompt: string,
+  writeEnabled: boolean,
+): string {
   const task = context.tasks.create({
     title: taskTitle(prompt),
     objective: prompt,
@@ -216,7 +220,9 @@ function createConversationTask(context: AppContext, prompt: string): string {
           },
         },
       ],
-      constraints: ["只在当前 Git 工作区内操作", "写操作必须获得本轮用户授权"],
+      constraints: writeEnabled
+        ? ["只在当前 Git 工作区内操作", "写操作必须获得本轮用户授权"]
+        : ["禁止访问本地文件或执行命令", "禁止修改任何本地内容"],
       acceptanceSource: "USER",
     },
   });
@@ -287,10 +293,12 @@ async function runTurn(
   entries: readonly ConversationEntry[],
   prompt: string,
   roleId: RunnableRoleId,
+  gitEnabled: boolean,
 ): Promise<ConversationEntry> {
-  const taskId = createConversationTask(context, prompt);
+  const taskId = createConversationTask(context, prompt, gitEnabled);
   const role = context.roles.get(roleId);
-  const allowedTools = roleId === "worker" ? [...WRITE_TOOLS] : [...READ_TOOLS];
+  const roleTools = roleId === "worker" ? [...WRITE_TOOLS] : [...READ_TOOLS];
+  const allowedTools = gitEnabled ? roleTools : [];
   let finalEvent: AgentEvent | null = null;
   write(output, `\n${roleId === "worker" ? "执行" : "分析"}中…\n`);
   try {
@@ -331,7 +339,10 @@ async function runTurn(
 }
 
 export async function runInteractive(options: InteractiveOptions = {}): Promise<void> {
-  const workspacePath = requireGitWorkspace(options.workspacePath ?? process.cwd());
+  const requestedWorkspace = resolve(options.workspacePath ?? process.cwd());
+  const gitWorkspace = findGitWorkspace(requestedWorkspace);
+  const workspacePath = gitWorkspace ?? requestedWorkspace;
+  const writeEnabled = gitWorkspace !== null;
   const environmentFile = loadLocalModelEnvironment(options.modelEnvironmentHome);
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
@@ -377,6 +388,9 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
       environmentFile
         ? `已自动加载本地模型配置：${environmentFile}`
         : "未找到 ~/.finish/model-keys.env。",
+      writeEnabled
+        ? "模式：可读写（写操作前会征求确认）"
+        : "模式：安全聊天（当前目录不是 Git 仓库；未开放文件和命令工具）",
       "输入任务，或使用 /help 查看命令。\n",
     ].join("\n"),
   );
@@ -398,6 +412,7 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
             `Provider：${current.providerId}`,
             `模型：${current.model}`,
             `工作区：${workspacePath}`,
+            `模式：${writeEnabled ? "可读写（写操作需确认）" : "安全聊天（无本地工具）"}`,
             `会话轮数：${entries.length}`,
             `凭证：${hasCredential(current.providerId) ? "已配置" : "未配置"}`,
           ].join("\n") + "\n",
@@ -437,6 +452,13 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
       }
 
       const roleId = chooseRole(line);
+      if (roleId === "worker" && !writeEnabled) {
+        write(
+          output,
+          "当前目录不是 Git 仓库，不能执行写操作。请先进入 Git 项目目录后重新运行 finish，或在当前目录执行 git init。\n",
+        );
+        continue;
+      }
       if (roleId === "worker") {
         const answer = (await nextLine("本轮可能修改文件并运行检查，是否允许？ [y/N] "))
           ?.toLowerCase();
@@ -446,7 +468,15 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
         }
       }
       try {
-        const entry = await runTurn(context, output, current, entries, line, roleId);
+        const entry = await runTurn(
+          context,
+          output,
+          current,
+          entries,
+          line,
+          roleId,
+          writeEnabled,
+        );
         entries.push(entry);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

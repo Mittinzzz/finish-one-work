@@ -8,7 +8,7 @@ export class WorkspacePolicyError extends FinishError {
   }
 }
 
-export function requireGitWorkspace(workspacePath: string): string {
+export function findGitWorkspace(workspacePath: string): string | null {
   const resolvedWorkspace = resolve(workspacePath);
   try {
     const root = execFileSync(
@@ -18,8 +18,15 @@ export function requireGitWorkspace(workspacePath: string): string {
     ).trim();
     return resolve(root);
   } catch {
-    throw new WorkspacePolicyError(
-      `MVP write tasks require a Git repository: ${resolvedWorkspace}`,
-    );
+    return null;
   }
+}
+
+export function requireGitWorkspace(workspacePath: string): string {
+  const resolvedWorkspace = resolve(workspacePath);
+  const root = findGitWorkspace(resolvedWorkspace);
+  if (root) return root;
+  throw new WorkspacePolicyError(
+    `MVP write tasks require a Git repository: ${resolvedWorkspace}`,
+  );
 }
