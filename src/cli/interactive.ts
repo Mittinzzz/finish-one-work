@@ -15,6 +15,16 @@ import {
 } from "../runtime/model/types.js";
 import type { AgentEvent } from "../runtime/react/types.js";
 import { FinishError } from "../shared/errors.js";
+import {
+  createTerminalTheme,
+  renderHelp,
+  renderMessage,
+  renderPanel,
+  renderPrompt,
+  renderStatus,
+  renderWelcome,
+  type TerminalTheme,
+} from "./terminal-ui.js";
 
 const MODEL_ENVIRONMENT_NAMES = new Set([
   "FINISH_MODEL_PROVIDER",
@@ -162,29 +172,37 @@ function toolSummary(observation: string): string {
   return shorten(observation);
 }
 
-export function formatAgentEvent(event: AgentEvent): string | null {
-  if (event.type === "TURN_STARTED") return `  · 思考第 ${event.turn} 步`;
+export function formatAgentEvent(event: AgentEvent, theme?: TerminalTheme): string | null {
+  const muted = (text: string): string => theme?.muted(text) ?? text;
+  const success = (text: string): string => theme?.success(text) ?? text;
+  const danger = (text: string): string => theme?.danger(text) ?? text;
+  const accent = (text: string): string => theme?.accent(text) ?? text;
+  const bold = (text: string): string => theme?.bold(text) ?? text;
+  if (event.type === "TURN_STARTED") return `  ${muted("·")} ${muted(`第 ${event.turn} 步`)}`;
   if (event.type === "DECISION" && event.decision.decision === "CALL_TOOL") {
-    return `  → ${event.decision.payload.name}`;
+    return `  ${accent("↳")} ${event.decision.payload.name}`;
   }
   if (event.type === "TOOL_FINISHED") {
-    return `  ${event.ok ? "✓" : "×"} ${event.toolName}: ${toolSummary(event.observation)}`;
+    const marker = event.ok ? success("✓") : danger("×");
+    return `  ${marker} ${event.toolName} ${muted(toolSummary(event.observation))}`;
   }
-  if (event.type === "TOOL_REJECTED") return `  × ${event.toolName}: ${event.reason}`;
+  if (event.type === "TOOL_REJECTED") {
+    return `  ${danger("×")} ${event.toolName} ${muted(event.reason)}`;
+  }
   if (event.type === "DELEGATION_REQUESTED") {
-    return `\n需要后续处理：${event.payload.objective}`;
+    return `\n${accent("→")} ${event.payload.objective}`;
   }
   if (event.type === "RESULT") {
     const evidence = event.payload.evidence.length > 0
-      ? `\n证据：${event.payload.evidence.join("；")}`
+      ? `\n${muted("证据")}  ${event.payload.evidence.join("；")}`
       : "";
     const risks = event.payload.remainingRisks.length > 0
-      ? `\n剩余风险：${event.payload.remainingRisks.join("；")}`
+      ? `\n${muted("风险")}  ${event.payload.remainingRisks.join("；")}`
       : "";
-    return `\n${event.payload.summary}${evidence}${risks}`;
+    return `\n${accent("✦")} ${bold(event.payload.summary)}${evidence}${risks}`;
   }
-  if (event.type === "ASK_USER") return `\n需要你回答：${event.question}`;
-  if (event.type === "STOPPED") return `\n已停止：${event.reason}`;
+  if (event.type === "ASK_USER") return `\n${accent("?")} ${event.question}`;
+  if (event.type === "STOPPED") return `\n${danger("×")} ${event.reason}`;
   return null;
 }
 
@@ -258,20 +276,6 @@ function eventResponse(event: AgentEvent | null): string {
   return "本轮执行已结束。";
 }
 
-function helpText(): string {
-  return [
-    "可用命令：",
-    "  /help                     查看帮助",
-    "  /model                    查看当前模型",
-    "  /model <model>            切换当前 Provider 的模型",
-    "  /model <provider> <model> 切换 Provider 和模型",
-    "  /status                   查看会话状态",
-    "  /history                  查看本次会话历史",
-    "  /clear                    清空对话上下文",
-    "  /exit                     退出",
-  ].join("\n");
-}
-
 function parseModelCommand(line: string, current: ModelSelection): ModelSelection | null {
   const parts = line.trim().split(/\s+/u).slice(1);
   if (parts.length === 0) return null;
@@ -289,6 +293,7 @@ function write(output: Writable, text: string): void {
 async function runTurn(
   context: AppContext,
   output: Writable,
+  theme: TerminalTheme,
   selection: ModelSelection,
   entries: readonly ConversationEntry[],
   prompt: string,
@@ -300,7 +305,10 @@ async function runTurn(
   const roleTools = roleId === "worker" ? [...WRITE_TOOLS] : [...READ_TOOLS];
   const allowedTools = gitEnabled ? roleTools : [];
   let finalEvent: AgentEvent | null = null;
-  write(output, `\n${roleId === "worker" ? "执行" : "分析"}中…\n`);
+  write(
+    output,
+    `\n${renderMessage(theme, "info", roleId === "worker" ? "正在执行" : "正在分析")}\n`,
+  );
   try {
     for await (const event of context.reactRuntime.run({
       taskId,
@@ -321,7 +329,7 @@ async function runTurn(
       if (["RESULT", "ASK_USER", "STOPPED", "DELEGATION_REQUESTED"].includes(event.type)) {
         finalEvent = event;
       }
-      const formatted = formatAgentEvent(event);
+      const formatted = formatAgentEvent(event, theme);
       if (formatted) write(output, `${formatted}\n`);
     }
     finishTask(context, taskId, finalEvent);
@@ -329,6 +337,7 @@ async function runTurn(
     context.tasks.transition(taskId, "BLOCKED");
     throw error;
   }
+  write(output, "\n");
   return {
     taskId,
     prompt,
@@ -343,9 +352,10 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
   const gitWorkspace = findGitWorkspace(requestedWorkspace);
   const workspacePath = gitWorkspace ?? requestedWorkspace;
   const writeEnabled = gitWorkspace !== null;
-  const environmentFile = loadLocalModelEnvironment(options.modelEnvironmentHome);
+  loadLocalModelEnvironment(options.modelEnvironmentHome);
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
+  const theme = createTerminalTheme(output);
   const selection: ModelSelection = {
     providerId: options.providerId ?? defaultProvider(),
     model: options.model ?? defaultModel(options.providerId ?? defaultProvider()),
@@ -382,57 +392,60 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
 
   write(
     output,
-    [
-      `\nFinish Agent · ${current.providerId}/${current.model}`,
-      workspacePath,
-      environmentFile
-        ? `已自动加载本地模型配置：${environmentFile}`
-        : "未找到 ~/.finish/model-keys.env。",
-      writeEnabled
-        ? "模式：可读写（写操作前会征求确认）"
-        : "模式：安全聊天（当前目录不是 Git 仓库；未开放文件和命令工具）",
-      "输入任务，或使用 /help 查看命令。\n",
-    ].join("\n"),
+    `\n${renderWelcome(theme, {
+      provider: current.providerId,
+      model: current.model,
+      workspace: workspacePath,
+      writeEnabled,
+      credentialReady: hasCredential(current.providerId),
+    })}\n\n`,
   );
 
   try {
     while (!interrupted) {
-      const line = await nextLine("› ");
+      const line = await nextLine(renderPrompt(theme));
       if (line === null) break;
       if (!line) continue;
       if (line === "/exit" || line === "/quit") break;
       if (line === "/help") {
-        write(output, `${helpText()}\n`);
+        write(output, `\n${renderHelp(theme)}\n\n`);
         continue;
       }
       if (line === "/status") {
         write(
           output,
-          [
-            `Provider：${current.providerId}`,
-            `模型：${current.model}`,
-            `工作区：${workspacePath}`,
-            `模式：${writeEnabled ? "可读写（写操作需确认）" : "安全聊天（无本地工具）"}`,
-            `会话轮数：${entries.length}`,
-            `凭证：${hasCredential(current.providerId) ? "已配置" : "未配置"}`,
-          ].join("\n") + "\n",
+          `\n${renderStatus(theme, {
+            provider: current.providerId,
+            model: current.model,
+            workspace: workspacePath,
+            writeEnabled,
+            turns: entries.length,
+            credentialReady: hasCredential(current.providerId),
+          })}\n\n`,
         );
         continue;
       }
       if (line === "/history") {
         if (entries.length === 0) {
-          write(output, "当前会话还没有历史记录。\n");
+          write(output, `${renderMessage(theme, "info", "当前会话还没有历史记录")}\n`);
         } else {
           write(
             output,
-            `${entries.map((entry, index) => `${index + 1}. [${entry.roleId}] ${shorten(entry.prompt, 100)}`).join("\n")}\n`,
+            `\n${renderPanel(
+              theme,
+              "HISTORY",
+              entries.map((entry, index) => ({
+                label: String(index + 1),
+                value: `${theme.muted(`[${entry.roleId}]`)} ${shorten(entry.prompt, 100)}`,
+              })),
+            )}\n\n`,
           );
         }
         continue;
       }
       if (line === "/clear") {
         entries.splice(0);
-        write(output, "已清空当前对话上下文。\n");
+        write(output, `${renderMessage(theme, "success", "已清空对话上下文")}\n`);
         continue;
       }
       if (line === "/model" || line.startsWith("/model ")) {
@@ -440,14 +453,17 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
         if (changed) {
           current.providerId = changed.providerId;
           current.model = changed.model;
-          write(output, `已切换到 ${current.providerId}/${current.model}\n`);
+          write(
+            output,
+            `${renderMessage(theme, "success", `已切换到 ${current.providerId}/${current.model}`)}\n`,
+          );
         } else {
-          write(output, `${current.providerId}/${current.model}\n`);
+          write(output, `${renderMessage(theme, "info", `${current.providerId}/${current.model}`)}\n`);
         }
         continue;
       }
       if (line.startsWith("/")) {
-        write(output, "未知命令。使用 /help 查看可用命令。\n");
+        write(output, `${renderMessage(theme, "warning", "未知命令，使用 /help 查看可用命令")}\n`);
         continue;
       }
 
@@ -455,15 +471,16 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
       if (roleId === "worker" && !writeEnabled) {
         write(
           output,
-          "当前目录不是 Git 仓库，不能执行写操作。请先进入 Git 项目目录后重新运行 finish，或在当前目录执行 git init。\n",
+          `${renderMessage(theme, "warning", "当前目录不是 Git 仓库，无法写入；请进入 Git 项目或先执行 git init")}\n`,
         );
         continue;
       }
       if (roleId === "worker") {
-        const answer = (await nextLine("本轮可能修改文件并运行检查，是否允许？ [y/N] "))
-          ?.toLowerCase();
+        const answer = (await nextLine(
+          `${renderMessage(theme, "warning", "可能修改文件并运行检查")} ${theme.muted("[y/N]")} `,
+        ))?.toLowerCase();
         if (!answer || !["y", "yes", "是"].includes(answer)) {
-          write(output, "已取消本轮写操作。\n");
+          write(output, `${renderMessage(theme, "info", "已取消本轮写操作")}\n`);
           continue;
         }
       }
@@ -471,6 +488,7 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
         const entry = await runTurn(
           context,
           output,
+          theme,
           current,
           entries,
           line,
@@ -480,12 +498,12 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
         entries.push(entry);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        write(output, `\n错误：${message}\n`);
+        write(output, `\n${renderMessage(theme, "error", message)}\n\n`);
       }
     }
   } finally {
     terminal.close();
     context.close();
   }
-  write(output, "\n会话已结束。\n");
+  write(output, `\n${renderMessage(theme, "success", "会话已结束")}\n`);
 }

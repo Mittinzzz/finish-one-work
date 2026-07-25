@@ -10,6 +10,7 @@ import {
   loadLocalModelEnvironment,
   runInteractive,
 } from "../src/cli/interactive.js";
+import { compactPath } from "../src/cli/terminal-ui.js";
 
 class TextOutput extends Writable {
   public value = "";
@@ -90,7 +91,7 @@ describe("interactive CLI", () => {
         observation: JSON.stringify({ summary: "读取成功" }),
         artifactId: null,
       }),
-    ).toBe("  ✓ fs.read: 读取成功");
+    ).toBe("  ✓ fs.read 读取成功");
     expect(
       formatAgentEvent({
         type: "RESULT",
@@ -118,12 +119,15 @@ describe("interactive CLI", () => {
       output,
       logLevel: "silent",
     });
-    expect(output.value).toContain("Finish Agent · openai-compatible/offline-test-model");
-    expect(output.value).toContain(`工作区：${await realpath(workspacePath)}`);
+    expect(output.value).toContain("╭─ FINISH");
+    expect(output.value).toContain("offline-test-model · openai-compatible");
+    expect(output.value).toContain("╭─ SESSION");
+    expect(output.value).toContain(compactPath(await realpath(workspacePath)));
+    expect(output.value).not.toContain(String.fromCharCode(27));
     expect(output.value).toContain("会话已结束");
   });
 
-  it("starts read-only outside Git and rejects write-intent prompts", async () => {
+  it("starts in safe-chat mode outside Git and rejects write-intent prompts", async () => {
     const output = new TextOutput();
     const workspacePath = await gitWorkspace();
     const modelEnvironmentHome = await gitWorkspace();
@@ -137,9 +141,9 @@ describe("interactive CLI", () => {
       output,
       logLevel: "silent",
     });
-    expect(output.value).toContain(`工作区：${workspacePath}`);
-    expect(output.value).toContain("模式：安全聊天（无本地工具）");
-    expect(output.value).toContain("当前目录不是 Git 仓库，不能执行写操作");
+    expect(output.value).toContain(compactPath(workspacePath));
+    expect(output.value).toContain("安全聊天 · 本地工具关闭");
+    expect(output.value).toContain("当前目录不是 Git 仓库，无法写入");
     expect(output.value).toContain("会话已结束");
   });
 
@@ -164,7 +168,7 @@ describe("interactive CLI", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     input.end("/exit\n");
     await running;
-    expect(output.value).toContain("本轮可能修改文件并运行检查，是否允许？");
+    expect(output.value).toContain("可能修改文件并运行检查");
     expect(output.value).toContain("已取消本轮写操作");
   });
 });
