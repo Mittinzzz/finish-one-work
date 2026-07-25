@@ -1,6 +1,8 @@
-import { spawn } from "node:child_process";
 import { z } from "zod";
 import type { Tool } from "../registry/types.js";
+import { denyNetworkCommand } from "./network-sandbox.js";
+import { runProcess } from "./process-runner.js";
+import { safeProcessEnv } from "./safe-process-env.js";
 
 const TestCommandInputSchema = z.object({
   command: z.string().min(1),
@@ -16,80 +18,30 @@ interface CommandOutput {
   stderr: string;
 }
 
-const OUTPUT_LIMIT = 16_384;
-
-function appendLimited(current: string, chunk: Buffer): string {
-  if (current.length >= OUTPUT_LIMIT) {
-    return current;
-  }
-  return `${current}${chunk.toString("utf8")}`.slice(0, OUTPUT_LIMIT);
-}
-
 export const testCommandTool: Tool<z.infer<typeof TestCommandInputSchema>, CommandOutput> = {
   name: "shell.test",
-  description: "在任务工作区运行用户 Completion Contract 中的验证命令",
+  description: "在拒绝网络和工作区外写入的沙箱中运行 Completion Contract 验证命令",
   inputSchema: TestCommandInputSchema,
   riskLevel: "write",
+  modelCallable: false,
   async execute(input, context) {
     const startedAt = Date.now();
-    const result = await new Promise<CommandOutput>((resolveResult, reject) => {
-      const useProcessGroup = process.platform !== "win32";
-      const child = spawn(input.command, {
-        cwd: context.workspacePath,
-        shell: true,
-        detached: useProcessGroup,
-        env: process.env,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      let stdout = "";
-      let stderr = "";
-      let timedOut = false;
-      let forceKillTimer: NodeJS.Timeout | null = null;
-      const terminate = (signal: NodeJS.Signals): void => {
-        if (useProcessGroup && child.pid) {
-          try {
-            process.kill(-child.pid, signal);
-            return;
-          } catch {
-            child.kill(signal);
-            return;
-          }
-        }
-        child.kill(signal);
-      };
-      const timer = setTimeout(() => {
-        timedOut = true;
-        terminate("SIGTERM");
-        forceKillTimer = setTimeout(() => terminate("SIGKILL"), 1_000);
-      }, input.timeoutMs);
-      const clearTimers = (): void => {
-        clearTimeout(timer);
-        if (forceKillTimer) {
-          clearTimeout(forceKillTimer);
-        }
-      };
-      child.stdout.on("data", (chunk: Buffer) => {
-        stdout = appendLimited(stdout, chunk);
-      });
-      child.stderr.on("data", (chunk: Buffer) => {
-        stderr = appendLimited(stderr, chunk);
-      });
-      child.once("error", (error) => {
-        clearTimers();
-        reject(error);
-      });
-      child.once("close", (exitCode, signal) => {
-        clearTimers();
-        resolveResult({
-          command: input.command,
-          exitCode,
-          signal,
-          timedOut,
-          stdout,
-          stderr,
-        });
-      });
-    });
+    const command = await denyNetworkCommand(
+      "/bin/sh",
+      ["-c", input.command],
+      [context.workspacePath],
+    );
+    const processResult = await runProcess(
+      command.executable,
+      command.args,
+      context.workspacePath,
+      input.timeoutMs,
+      safeProcessEnv(),
+    );
+    const result: CommandOutput = {
+      command: input.command,
+      ...processResult,
+    };
     return {
       ok: !result.timedOut,
       output: result,

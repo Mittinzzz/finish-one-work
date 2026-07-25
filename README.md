@@ -1,8 +1,10 @@
 # 完成一件事情
 
-`finish-one-thing` 是一个面向长任务的本地 Agent CLI。它以 Completion Contract 定义完成标准，通过显式状态机、角色权限、证据和检查点控制循环执行。
+`finish-one-thing` 是一个面向长任务的本地 Agent CLI。它以 Completion Contract 定义完成标准，通过显式状态机、角色权限、证据、预算和检查点控制循环执行。
 
-当前实现阶段：M1 确定性循环与路由。已包含 Fake Planner、确定性 RoleRouter、候选过滤、工具注册、Iteration、Evidence、Checkpoint、命令 Verifier 和预算控制。M2 才会接入 OpenAI、Anthropic、Gemini 及 OpenAI-compatible 模型和统一 ReAct Runtime。
+当前实现阶段：M2 多模型 ReAct Runtime。已包含 M1 的确定性循环，以及统一 `ModelProvider`、OpenAI Responses、Anthropic Messages、Google Gen AI、OpenAI-compatible Chat Completions、能力策略、结构化 Turn 决策、一次格式修复、模型候选选择、权限 Hook、Artifact 压缩和受限本地工具。
+
+M3 才会加入持久化 Agent Instance、递归 Dispatch、父子预算与取消传播；M2 的 `REQUEST_DELEGATION` 只生成结构化事件，不创建子实例。
 
 ## 环境
 
@@ -20,12 +22,66 @@ npm run build
 
 `better-sqlite3` 是原生模块。切换 Node.js 主版本后必须重新运行 `npm ci`，不能复用旧 `node_modules`。
 
-## 确定性任务
+## 模型配置
 
-下面的 M1 示例不调用 LLM，而是让 Fake Planner 执行用户明确提供的写文件动作，然后按 Completion Contract 运行命令验证：
+原生 Provider 只从环境变量读取密钥，不把密钥写入模型上下文、SQLite 或日志：
 
 ```bash
-npm run build
+export OPENAI_API_KEY=...
+export ANTHROPIC_API_KEY=...
+export GEMINI_API_KEY=...
+```
+
+OpenAI-compatible 默认使用 DeepSeek：
+
+```bash
+export DEEPSEEK_API_KEY=...
+export FINISH_OPENAI_COMPATIBLE_BASE_URL=https://api.deepseek.com
+export FINISH_OPENAI_COMPATIBLE_API_KEY_ENV=DEEPSEEK_API_KEY
+export FINISH_OPENAI_COMPATIBLE_MODEL=deepseek-chat
+```
+
+通义千问等兼容服务可通过相同三个 `FINISH_OPENAI_COMPATIBLE_*` 变量切换。未通过契约测试的兼容服务不能标记为已验证支持。
+
+离线查询本地能力画像，不会发起 API 请求：
+
+```bash
+node dist/cli/index.js providers
+node dist/cli/index.js providers --provider openai --model gpt-5-mini
+```
+
+## ReAct 运行
+
+先创建 Task，再明确指定 Provider、模型、Role 和本次实例的最小工具授权：
+
+```bash
+node dist/cli/index.js react run <task-id> \
+  --provider anthropic \
+  --model claude-sonnet-4-6 \
+  --role explorer \
+  --allow-tool fs.list fs.read fs.search git.status git.diff
+```
+
+Worker 的本地写工具还需要显式 `--allow-write`：
+
+```bash
+node dist/cli/index.js react run <task-id> \
+  --provider openai \
+  --model gpt-5-mini \
+  --role worker \
+  --allow-tool fs.read fs.search fs.edit shell.run git.status git.diff \
+  --allow-write
+```
+
+命令逐行输出统一 `AgentEvent`。`shell.run` 不接受 Shell 字符串，只允许 `npm test` 或 `test:*`、`lint`、`typecheck`、`check:*` 脚本；部署、发布、安装、任意 Node 脚本和网络命令会被拒绝。`shell.test` 仅供确定性 Completion Contract Verifier 使用，模型不可调用。
+
+`shell.run` 与 `shell.test` 当前只在 macOS 上启用：它们通过 `sandbox-exec` 拒绝网络访问和工作区、系统临时目录之外的文件写入，并过滤凭证及代理环境变量。其他平台尚无等价隔离后端，因此会安全拒绝执行，而不是降级为不受隔离的子进程。
+
+## 确定性任务
+
+M1 Fake Planner 仍可离线运行：
+
+```bash
 node dist/cli/index.js init .
 
 TASK_ID=$(node dist/cli/index.js task create \
@@ -34,40 +90,27 @@ TASK_ID=$(node dist/cli/index.js task create \
   --verify-command "node -e \"const fs=require('fs');process.exit(fs.readFileSync('result.txt','utf8')==='done'?0:1)\"" \
   | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).id))')
 
-node dist/cli/index.js task run "$TASK_ID" \
-  --write-file result.txt \
-  --content done
-
-node dist/cli/index.js task show "$TASK_ID"
-node dist/cli/index.js task iterations "$TASK_ID"
+node dist/cli/index.js task run "$TASK_ID" --write-file result.txt --content done
 node dist/cli/index.js task evidence "$TASK_ID"
 node dist/cli/index.js task events "$TASK_ID"
 ```
 
-也可以验证一个已经存在的工作区，不提供写入动作：
-
-```bash
-node dist/cli/index.js task run <task-id>
-```
-
-`finish tools` 可查询 M1 已注册工具，`finish roles` 可查询四个 MVP Role。运行数据默认保存在目标 Git 工作区的 `.finish/finish.db`，该目录不应提交。MVP 不允许在非 Git 目录创建写任务。
+运行数据默认保存在目标 Git 工作区的 `.finish/finish.db`，Artifact 保存于 `.finish/artifacts/`，这些目录不应提交。
 
 ## 安全边界
 
-- 只有全部必需标准通过，Task 才会从 `VERIFYING` 进入 `COMPLETED`。
-- 验证失败会进入下一轮；达到最大 Iteration、Turn 或墙钟预算后保存 Checkpoint 并停止。
-- RoleRouter 会拒绝非法深度、角色白名单、预算、循环目标、工具权限和资源冲突。
-- `fs.edit` 只能写工作区内部路径；`shell.test` 只执行用户写入 Completion Contract 的验证命令，并有超时和输出上限。
-- M1 不包含真实模型、递归 Dispatch、任意 Shell 或自动生成代码修改。
+- 全部 Role 共用同一程序化 ReAct 循环，供应商 SDK 只负责模型请求。
+- Provider 流必须产生 `DONE`；截断响应、非法 JSON 或第二次格式失败会安全停止。
+- 多候选模型选择只能在确定性过滤后的集合中选择，越权 Role、工具、预算会被二次校验拒绝。
+- Role 工具上限、实例授权和风险等级在每次工具调用前重新求交集；拒绝产生 `TOOL_REJECTED` 事件。
+- 文件工具校验工作区真实路径并拒绝符号链接逃逸；大输出保存为 Artifact，只把头尾采样和引用放入上下文。
+- 只有确定性 Verifier 的全部必需标准通过，根 Task 才能进入 `COMPLETED`；模型的局部 `RETURN_RESULT` 不能修改 Task 完成状态。
+- MVP 默认不允许任意外网工具、供应商 Agent SDK、自动 Push、发布或部署。
 
-## 目录
+## 测试证据
 
-- `src/core/orchestrator`：确定性全局循环
-- `src/core/routing`：强制路由、候选过滤和结构化拒绝
-- `src/core/verifier`：确定性 Completion Contract 验证
-- `src/core/budget`：Iteration、Turn 和墙钟预算
-- `src/tools`：工具契约、注册表及 M1 工具
-- `src/storage`：SQLite migration、Task 与 Runtime Repository
-- `tests`：单元、集成和确定性端到端测试
+测试包含四家 Provider 流协议契约、DeepSeek/通义兼容契约、三家官方协议适配器共用同一 Runtime 的只读工具循环、Worker 修复预置失败测试、Explorer Artifact、Capability 降级、模型候选越权、格式修复、截断流、工具权限和 Shell allow policy。
 
-完整设计、后续里程碑与回退策略见 `LOOP_AGENT_DESIGN.md` 和 `docs/`。
+如果本机未配置模型密钥，协议级测试仍可完全离线复现，但不代表已完成在线计费 API 冒烟。M2 验收记录会明确区分这两类证据。
+
+完整设计、里程碑和回退策略见 `LOOP_AGENT_DESIGN.md` 与 `docs/`。

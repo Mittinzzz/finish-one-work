@@ -22,5 +22,6 @@ export interface Tool<TInput = unknown, TOutput = unknown> {
   description: string;
   inputSchema: z.ZodType<TInput>;
   riskLevel: ToolRiskLevel;
+  modelCallable?: boolean;
   execute(input: TInput, context: ToolContext): Promise<ToolResult<TOutput>>;
 }

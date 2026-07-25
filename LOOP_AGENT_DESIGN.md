@@ -1674,12 +1674,12 @@ externalWrite: ask
 
 ## 28. 实施记录
 
-当前状态：M0 已完成并标记 `finish-m0`，完成提交为 `4b5d8fe727a029a6f666d0a87a3df5b29f7db56d`。M1 已在分支 `finish/m1-deterministic-loop` 完成 Fake Planner、确定性 RoleRouter、候选过滤、工具注册、Iteration、Evidence、Checkpoint、命令 Verifier、预算控制和 CLI 接线，并通过主环境、Node.js 22 隔离环境、真实 CLI、数据库正反 migration 和安全边界验收；完成提交以 `finish-m1^{commit}` 查询。
+当前状态：M0 已标记 `finish-m0`，M1 已标记 `finish-m1`。M2 已在分支 `finish/m2-model-react-runtime` 完成统一 ModelProvider、OpenAI Responses、Anthropic Messages、Gemini、OpenAI-compatible、能力策略、统一 ReAct Runtime、结构化 Turn、模型候选选择、权限 Hook、Artifact 压缩及文件/Shell/Git 工具，并通过主环境测试、官方协议注入式三供应商 Runtime 冒烟、DeepSeek/通义契约、真实 CLI 离线兼容和安全边界验收；完成提交以 `finish-m2^{commit}` 查询。因本机未配置任何模型 API Key，未执行在线计费 API 冒烟，不将协议注入测试表述为云端实模验证。
 
 下一步：
 
-1. M2 接入统一 ModelProvider、多模型适配器和 ReAct Runtime，不把供应商 SDK 的 Agent 编排语义引入核心循环。
-2. M2 继续复用 M1 的 RoleRouter、Tool Registry、预算、Evidence 和 Checkpoint，不复制第二套状态机。
+1. M3 实现持久化 Agent Instance、受控递归 Dispatch、父子预算/取消传播和独立 Verifier，不复制第二套 ReAct 循环。
+2. M3 将 M2 的 `DELEGATION_REQUESTED` 事件接入唯一 Dispatch Service，并继续复用 M1/M2 的 RoleRouter、Tool Registry、权限、Evidence 和 Checkpoint。
 3. 用户后续仍可修改本文档；影响既有决策的修改必须增加版本记录并同步相关需求、接口和验收条件。
 
 变更记录：

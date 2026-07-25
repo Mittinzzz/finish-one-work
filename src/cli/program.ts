@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { Command } from "commander";
+import { RunnableRoleIdSchema } from "../agent/roles/types.js";
 import { createAppContext } from "../app/context.js";
 import { loadConfig } from "../config/config.js";
 import { requireGitWorkspace } from "../policy/workspace-policy.js";
+import { ModelProviderIdSchema } from "../runtime/model/types.js";
 import { FinishError } from "../shared/errors.js";
 
 interface GlobalOptions {
@@ -58,6 +61,7 @@ export function createProgram(): Command {
           databasePath: context.config.databasePath,
           registeredRoles: context.roles.list().map((role) => role.id),
           registeredTools: context.tools.list().map((tool) => tool.name),
+          registeredProviders: context.providers.list().map((provider) => provider.id),
         });
       });
     });
@@ -196,6 +200,110 @@ export function createProgram(): Command {
     );
 
   program
+    .command("providers")
+    .description("查询已注册 ModelProvider 与本地能力画像，不发起模型请求")
+    .option("--provider <id>", "仅查询指定 Provider")
+    .option("--model <model>", "能力探测使用的模型名")
+    .action(
+      (options: { provider?: string; model?: string }, command: Command) =>
+        withContext(command, process.cwd(), async (context) => {
+          const defaults = {
+            openai: "gpt-5-mini",
+            anthropic: "claude-sonnet-4-6",
+            gemini: "gemini-2.5-flash",
+            "openai-compatible": "deepseek-chat",
+          } as const;
+          const providers = options.provider
+            ? [context.providers.get(ModelProviderIdSchema.parse(options.provider))]
+            : context.providers.list();
+          const result = await Promise.all(
+            providers.map(async (provider) => {
+              const model = options.model ?? defaults[provider.id];
+              return {
+                id: provider.id,
+                model,
+                capabilities: await provider.capabilities(model),
+              };
+            }),
+          );
+          printJson(result);
+        }),
+    );
+
+  const react = program.command("react").description("运行供应商无关的 M2 ReAct Agent Instance");
+
+  react
+    .command("run")
+    .description("针对已有 Task 运行一个 Role Instance，并逐行输出 AgentEvent")
+    .argument("<task-id>", "已有 Task ID")
+    .requiredOption("--provider <id>", "openai | anthropic | gemini | openai-compatible")
+    .requiredOption("--model <model>", "模型名称")
+    .requiredOption("--role <role>", "orchestrator | explorer | worker | verifier")
+    .option("--workspace <path>", "Git 工作区", process.cwd())
+    .option("--allow-tool <name...>", "授予当前实例的最小工具集合", [])
+    .option("--allow-write", "允许本地写风险工具", false)
+    .option("--max-turns <count>", "最大 ReAct Turns", "8")
+    .option("--max-model-calls <count>", "最大模型调用数", "10")
+    .action(
+      (
+        taskId: string,
+        options: {
+          provider: string;
+          model: string;
+          role: string;
+          workspace: string;
+          allowTool: string[];
+          allowWrite: boolean;
+          maxTurns: string;
+          maxModelCalls: string;
+        },
+        command: Command,
+      ) => {
+        const workspacePath = requireGitWorkspace(options.workspace);
+        return withContext(command, workspacePath, async (context) => {
+          const taskRecord = context.tasks.get(taskId);
+          const roleId = RunnableRoleIdSchema.parse(options.role);
+          const role = context.roles.get(roleId);
+          for (const toolName of options.allowTool) {
+            context.tools.get(toolName);
+            if (!role.tools.includes(toolName)) {
+              throw new FinishError(
+                `${roleId} Role 不允许工具 ${toolName}`,
+                "INVALID_TOOL_GRANT",
+              );
+            }
+          }
+          const maxTurns = Number.parseInt(options.maxTurns, 10);
+          const maxModelCalls = Number.parseInt(options.maxModelCalls, 10);
+          if (!Number.isInteger(maxTurns) || maxTurns <= 0) {
+            throw new FinishError("--max-turns 必须是正整数", "INVALID_RUN_INPUT");
+          }
+          if (!Number.isInteger(maxModelCalls) || maxModelCalls <= 0) {
+            throw new FinishError("--max-model-calls 必须是正整数", "INVALID_RUN_INPUT");
+          }
+          for await (const event of context.reactRuntime.run({
+            taskId,
+            instanceId: randomUUID(),
+            iterationId: randomUUID(),
+            roleId,
+            objective: taskRecord.objective,
+            workspacePath: taskRecord.workspacePath,
+            providerId: ModelProviderIdSchema.parse(options.provider),
+            model: options.model,
+            allowedTools: options.allowTool,
+            allowedRiskLevels: options.allowWrite ? ["read", "write"] : ["read"],
+            maxTurns: Math.min(maxTurns, role.runtime.maxTurns),
+            maxToolCalls: role.runtime.maxToolCalls,
+            maxModelCalls,
+            messages: [],
+          })) {
+            process.stdout.write(`${JSON.stringify(event)}\n`);
+          }
+        });
+      },
+    );
+
+  program
     .command("roles")
     .description("查询已注册的 MVP Agent Role")
     .action((_options: unknown, command: Command) =>
@@ -204,7 +312,7 @@ export function createProgram(): Command {
 
   program
     .command("tools")
-    .description("查询已注册的 M1 工具")
+    .description("查询已注册的 M1/M2 工具与模型可调用性")
     .action((_options: unknown, command: Command) =>
       withContext(command, process.cwd(), (context) =>
         printJson(
@@ -212,6 +320,7 @@ export function createProgram(): Command {
             name: tool.name,
             description: tool.description,
             riskLevel: tool.riskLevel,
+            modelCallable: tool.modelCallable !== false,
           })),
         ),
       ),

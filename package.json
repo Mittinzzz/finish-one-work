@@ -31,9 +31,12 @@
   ],
   "license": "UNLICENSED",
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.115.0",
+    "@google/genai": "^2.13.0",
     "better-sqlite3": "^12.11.1",
     "commander": "^14.0.3",
     "drizzle-orm": "^0.45.2",
+    "openai": "^6.49.0",
     "pino": "^10.3.1",
     "zod": "^4.4.3"
   },
