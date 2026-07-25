@@ -79,6 +79,7 @@ describe("interactive CLI", () => {
   it("uses Explorer for analysis and Worker for changes", () => {
     expect(chooseRole("分析这个项目有哪些问题")).toBe("explorer");
     expect(chooseRole("修复第一个问题并运行测试")).toBe("worker");
+    expect(chooseRole("优化界面，现在太难看了")).toBe("worker");
   });
 
   it("renders result and tool events as concise terminal text", () => {
@@ -119,9 +120,9 @@ describe("interactive CLI", () => {
       output,
       logLevel: "silent",
     });
-    expect(output.value).toContain("╭─ FINISH");
+    expect(output.value).toContain("FINISH / WORKSPACE");
     expect(output.value).toContain("offline-test-model · openai-compatible");
-    expect(output.value).toContain("╭─ SESSION");
+    expect(output.value).toContain("FINISH / SESSION");
     expect(output.value).toContain(compactPath(await realpath(workspacePath)));
     expect(output.value).not.toContain(String.fromCharCode(27));
     expect(output.value).toContain("会话已结束");

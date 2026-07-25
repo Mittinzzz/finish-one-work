@@ -14,6 +14,7 @@ import {
 
 export interface ModelInvocationResult {
   text: string;
+  reasoningContent: string;
   toolCalls: readonly InternalToolCall[];
   usage: InternalModelUsage | null;
   finishReason: string;
@@ -57,6 +58,7 @@ export class ModelInvoker {
     );
     const decision = this.capabilities.apply(providerId, capability, request);
     let text = "";
+    let reasoningContent = "";
     const toolCalls: InternalToolCall[] = [];
     let usage: InternalModelUsage | null = null;
     let finishReason = "unknown";
@@ -68,6 +70,8 @@ export class ModelInvoker {
       events.push(event);
       if (event.type === "TEXT_DELTA") {
         text += event.text;
+      } else if (event.type === "REASONING_DELTA") {
+        reasoningContent += event.text;
       } else if (event.type === "TOOL_CALL") {
         toolCalls.push({
           callId: event.callId,
@@ -100,6 +104,7 @@ export class ModelInvoker {
     }
     return {
       text,
+      reasoningContent,
       toolCalls,
       usage,
       finishReason,

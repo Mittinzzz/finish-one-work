@@ -61,7 +61,7 @@ const WRITE_TOOLS = [
 ] as const;
 
 const WRITE_INTENT =
-  /(?:修复|修改|实现|添加|新增|删除|重构|更新|替换|创建|生成|改成|改为|写入|运行.{0,4}(?:测试|检查)|测试|验证|fix|change|implement|add|remove|delete|refactor|update|edit|write|create|run\s+(?:tests?|lint|typecheck)|test\b)/iu;
+  /(?:修复|修改|实现|添加|新增|删除|重构|更新|替换|创建|生成|优化|改进|美化|改成|改为|写入|运行.{0,4}(?:测试|检查)|测试|验证|fix|change|implement|add|remove|delete|refactor|update|edit|write|create|optimi[sz]e|improve|run\s+(?:tests?|lint|typecheck)|test\b)/iu;
 
 interface ConversationEntry {
   taskId: string;
@@ -178,7 +178,7 @@ export function formatAgentEvent(event: AgentEvent, theme?: TerminalTheme): stri
   const danger = (text: string): string => theme?.danger(text) ?? text;
   const accent = (text: string): string => theme?.accent(text) ?? text;
   const bold = (text: string): string => theme?.bold(text) ?? text;
-  if (event.type === "TURN_STARTED") return `  ${muted("·")} ${muted(`第 ${event.turn} 步`)}`;
+  if (event.type === "TURN_STARTED") return null;
   if (event.type === "DECISION" && event.decision.decision === "CALL_TOOL") {
     return `  ${accent("↳")} ${event.decision.payload.name}`;
   }
@@ -367,22 +367,29 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
     logLevel: options.logLevel ?? "info",
   });
   const context = createAppContext(config);
+  const interactiveTerminal =
+    input === process.stdin &&
+    output === process.stdout &&
+    process.stdin.isTTY &&
+    process.stdout.isTTY;
   const terminal = createInterface({
     input,
     output,
-    terminal: input === process.stdin && output === process.stdout && process.stdin.isTTY && process.stdout.isTTY,
+    terminal: interactiveTerminal,
   });
   const entries: ConversationEntry[] = [];
   const current = selection;
-  const lines = terminal[Symbol.asyncIterator]();
+  const lines = interactiveTerminal ? null : terminal[Symbol.asyncIterator]();
   let interrupted = false;
   terminal.on("SIGINT", () => {
     interrupted = true;
     terminal.close();
   });
   const nextLine = async (prompt: string): Promise<string | null> => {
-    write(output, prompt);
     try {
+      if (interactiveTerminal) return (await terminal.question(prompt)).trim();
+      write(output, prompt);
+      if (!lines) return null;
       const next = await lines.next();
       return next.done ? null : next.value.trim();
     } catch {

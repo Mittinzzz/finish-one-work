@@ -8,6 +8,7 @@ import type {
   ModelProviderId,
 } from "../model/types.js";
 import type { ModelInvoker, ModelInvocationResult } from "../model/model-invoker.js";
+import { createProviderToolNames } from "../model/tool-name.js";
 import { TurnDecisionSchema, type TurnDecision } from "./types.js";
 
 export class InvalidTurnDecisionError extends FinishError {
@@ -105,6 +106,20 @@ function repairMessage(error: unknown): InternalModelMessage {
   };
 }
 
+function failedInvocationMessage(invocation: ModelInvocationResult): InternalModelMessage {
+  const content = invocation.toolCalls.length > 0
+    ? JSON.stringify({
+        text: invocation.text,
+        invalidToolCalls: invocation.toolCalls,
+      })
+    : invocation.text;
+  return {
+    role: "assistant",
+    content: content || "(empty model response)",
+    toolCalls: [],
+  };
+}
+
 export class StructuredDecisionEngine {
   public constructor(private readonly model: ModelInvoker) {}
 
@@ -146,7 +161,19 @@ export class StructuredDecisionEngine {
           };
         }
         const parsed = extractJson(invocation.text);
-        const decision = TurnDecisionSchema.parse(parsed);
+        const parsedDecision = TurnDecisionSchema.parse(parsed);
+        const decision: TurnDecision = parsedDecision.decision === "CALL_TOOL"
+          ? {
+              ...parsedDecision,
+              payload: {
+                ...parsedDecision.payload,
+                name: createProviderToolNames(
+                  request.providerId,
+                  request.tools,
+                ).toInternal(parsedDecision.payload.name),
+              },
+            }
+          : parsedDecision;
         const toolCall =
           decision.decision === "CALL_TOOL"
             ? {
@@ -167,11 +194,7 @@ export class StructuredDecisionEngine {
         if (attempt === 0 && maxAttempts > 1) {
           messages = [
             ...messages,
-            {
-              role: "assistant",
-              content: invocation.text,
-              toolCalls: [...invocation.toolCalls],
-            },
+            failedInvocationMessage(invocation),
             repairMessage(error),
           ];
         }

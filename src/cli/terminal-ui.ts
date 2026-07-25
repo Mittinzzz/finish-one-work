@@ -59,17 +59,15 @@ export function renderPanel(
   footer?: string,
 ): string {
   const labelWidth = Math.max(4, ...rows.map((row) => row.label.length));
-  const lines = [`${theme.muted("╭─")} ${theme.accent(theme.bold(title))}`];
+  const lines = [
+    `${theme.accent(theme.bold(title))} ${theme.muted("────────────────────────────────")}`,
+  ];
   for (const row of rows) {
     lines.push(
-      `${theme.muted("│")}  ${theme.muted(row.label.padEnd(labelWidth))}  ${row.value}`,
+      `${theme.muted(row.label.toUpperCase().padEnd(labelWidth))}  ${row.value}`,
     );
   }
-  lines.push(
-    footer
-      ? `${theme.muted("╰─")} ${theme.muted(footer)}`
-      : theme.muted("╰─"),
-  );
+  if (footer) lines.push(theme.muted(footer));
   return lines.join("\n");
 }
 
@@ -91,7 +89,7 @@ export function renderWelcome(
     : theme.warning("未配置");
   return renderPanel(
     theme,
-    "FINISH",
+    "FINISH / WORKSPACE",
     [
       {
         label: "model",
@@ -101,7 +99,7 @@ export function renderWelcome(
       { label: "mode", value: mode },
       { label: "auth", value: auth },
     ],
-    "输入任务 · /help 查看命令",
+    "READY  输入任务，/help 查看命令",
   );
 }
 
@@ -118,7 +116,7 @@ export function renderStatus(
 ): string {
   return renderPanel(
     theme,
-    "SESSION",
+    "FINISH / SESSION",
     [
       { label: "model", value: `${options.provider} / ${options.model}` },
       { label: "path", value: compactPath(options.workspace) },
@@ -140,7 +138,7 @@ export function renderStatus(
 export function renderHelp(theme: TerminalTheme): string {
   return renderPanel(
     theme,
-    "COMMANDS",
+    "FINISH / COMMANDS",
     [
       { label: "/help", value: "查看命令" },
       { label: "/model", value: "查看当前模型" },
@@ -156,7 +154,7 @@ export function renderHelp(theme: TerminalTheme): string {
 }
 
 export function renderPrompt(theme: TerminalTheme): string {
-  return `${theme.accent(theme.bold("❯"))} `;
+  return `${theme.muted("finish")} ${theme.accent(theme.bold("›"))} `;
 }
 
 export function renderMessage(

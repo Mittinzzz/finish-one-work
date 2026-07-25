@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import type {
+  ChatCompletionAssistantMessageParam,
   ChatCompletionChunk,
   ChatCompletionCreateParamsStreaming,
   ChatCompletionMessageParam,
@@ -40,6 +41,15 @@ interface PendingCall {
   arguments: string;
 }
 
+type CompatibleAssistantMessage = ChatCompletionAssistantMessageParam & {
+  reasoning_content?: string;
+};
+
+interface CompatibleDelta {
+  content?: string | null;
+  reasoning_content?: string | null;
+}
+
 function toChatMessages(
   messages: readonly InternalModelMessage[],
   names: ProviderToolNames,
@@ -56,9 +66,12 @@ function toChatMessages(
       };
     }
     if (message.role === "assistant") {
-      return {
+      const assistant: CompatibleAssistantMessage = {
         role: "assistant",
         content: message.content || null,
+        ...(message.reasoningContent === undefined
+          ? {}
+          : { reasoning_content: message.reasoningContent }),
         ...(message.toolCalls.length > 0
           ? {
               tool_calls: message.toolCalls.map((call) => ({
@@ -72,6 +85,7 @@ function toChatMessages(
             }
           : {}),
       };
+      return assistant;
     }
     return { role: message.role, content: message.content };
   });
@@ -180,8 +194,12 @@ export class OpenAICompatibleProvider implements ModelProvider {
           };
         }
         for (const choice of chunk.choices) {
-          if (choice.delta.content) {
-            yield { type: "TEXT_DELTA", text: choice.delta.content };
+          const delta = choice.delta as typeof choice.delta & CompatibleDelta;
+          if (delta.reasoning_content) {
+            yield { type: "REASONING_DELTA", text: delta.reasoning_content };
+          }
+          if (delta.content) {
+            yield { type: "TEXT_DELTA", text: delta.content };
           }
           if (choice.finish_reason) {
             finishReason = choice.finish_reason;

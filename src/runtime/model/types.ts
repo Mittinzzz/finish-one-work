@@ -26,6 +26,7 @@ export const InternalToolCallSchema = z.object({
 export const InternalModelMessageSchema = z.object({
   role: z.enum(["system", "user", "assistant", "tool"]),
   content: z.string(),
+  reasoningContent: z.string().optional(),
   toolCallId: z.string().min(1).optional(),
   toolName: z.string().min(1).optional(),
   toolCalls: z.array(InternalToolCallSchema).default([]),
@@ -58,6 +59,7 @@ export const InternalModelUsageSchema = z.object({
 
 export const InternalModelEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("TEXT_DELTA"), text: z.string() }),
+  z.object({ type: z.literal("REASONING_DELTA"), text: z.string() }),
   z.object({
     type: z.literal("TOOL_CALL_DELTA"),
     callId: z.string().min(1),

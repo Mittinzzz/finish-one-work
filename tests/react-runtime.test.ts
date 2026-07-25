@@ -131,6 +131,7 @@ describe("ReActRuntime", () => {
     );
     const provider = new ScriptedProvider([
       [
+        { type: "REASONING_DELTA", text: "先创建修复文件" },
         {
           type: "TOOL_CALL",
           callId: "call-1",
@@ -175,7 +176,11 @@ describe("ReActRuntime", () => {
     });
     expect(provider.requests[1]?.messages).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ role: "assistant", toolCalls: [expect.objectContaining({ callId: "call-1" })] }),
+        expect.objectContaining({
+          role: "assistant",
+          reasoningContent: "先创建修复文件",
+          toolCalls: [expect.objectContaining({ callId: "call-1" })],
+        }),
         expect.objectContaining({ role: "tool", toolCallId: "call-1" }),
       ]),
     );
@@ -355,6 +360,45 @@ describe("ReActRuntime", () => {
     expect(checkpoints.get("instance-1")).toMatchObject({ modelCalls: 2, toolCalls: 1 });
   });
 
+  it("maps provider-safe names in text decisions back to internal tool names", async () => {
+    const root = await workspace();
+    await writeFile(join(root, "target.txt"), "mapped", "utf8");
+    const provider = new ScriptedProvider([
+      [
+        {
+          type: "TEXT_DELTA",
+          text: JSON.stringify({
+            decision: "CALL_TOOL",
+            reason: "读取目标文件",
+            expectedProgress: "获取文件内容",
+            payload: { name: "fs__read", input: { path: "target.txt" } },
+            fallback: "读取失败则返回错误",
+          }),
+        },
+        done(),
+      ],
+      [{ type: "TEXT_DELTA", text: resultDecision("映射成功") }, done()],
+    ]);
+    const tools = new ToolRegistry([readFileTool]);
+    const { runtime } = setup(provider, root, tools);
+
+    const events = await collect(
+      runtime,
+      input(root, { allowedTools: ["fs.read"] }),
+    );
+
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "TOOL_FINISHED",
+        toolName: "fs.read",
+        ok: true,
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "RESULT", turn: 2 }),
+    );
+  });
+
   it("repairs an invalid TurnDecision once and accounts for both model calls", async () => {
     const root = await workspace();
     const provider = new ScriptedProvider([
@@ -374,6 +418,49 @@ describe("ReActRuntime", () => {
     );
     expect(provider.calls).toBe(2);
     expect(checkpoints.get("instance-1")).toMatchObject({ modelCalls: 2, turn: 1 });
+  });
+
+  it("does not replay invalid native tool calls without matching tool results", async () => {
+    const root = await workspace();
+    const provider = new ScriptedProvider([
+      [
+        {
+          type: "TOOL_CALL",
+          callId: "call-a",
+          name: "fs.read",
+          arguments: JSON.stringify({ path: "a.txt" }),
+        },
+        {
+          type: "TOOL_CALL",
+          callId: "call-b",
+          name: "fs.read",
+          arguments: JSON.stringify({ path: "b.txt" }),
+        },
+        done(),
+      ],
+      [{ type: "TEXT_DELTA", text: resultDecision("已修复并继续") }, done()],
+    ]);
+    const tools = new ToolRegistry([readFileTool]);
+    const { runtime } = setup(provider, root, tools);
+
+    const events = await collect(
+      runtime,
+      input(root, { allowedTools: ["fs.read"], maxModelCalls: 2 }),
+    );
+
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "DECISION", turn: 1, repaired: true }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "RESULT", turn: 1 }),
+    );
+    const repairRequest = provider.requests[1];
+    expect(repairRequest).toBeDefined();
+    const failedResponse = repairRequest?.messages.find((message) =>
+      message.content.includes("invalidToolCalls"),
+    );
+    expect(failedResponse).toMatchObject({ role: "assistant", toolCalls: [] });
+    expect(repairRequest?.messages.every((message) => message.toolCalls.length === 0)).toBe(true);
   });
 
   it("stops on a truncated model stream without a DONE event", async () => {

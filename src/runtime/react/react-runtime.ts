@@ -147,6 +147,9 @@ export class ReActRuntime {
           {
             role: "assistant",
             content: result.toolCall ? "" : JSON.stringify(result.decision),
+            ...(result.invocation.reasoningContent
+              ? { reasoningContent: result.invocation.reasoningContent }
+              : {}),
             toolCalls: result.toolCall ? [result.toolCall] : [],
           },
         ];

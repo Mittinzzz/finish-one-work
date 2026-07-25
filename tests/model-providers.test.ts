@@ -348,6 +348,79 @@ describe("model provider contracts", () => {
     },
   );
 
+  it("preserves DeepSeek reasoning content across tool-call messages", async () => {
+    let capturedRequest: unknown;
+    const provider = new OpenAICompatibleProvider({
+      baseURL: "https://example.invalid/v1",
+      apiKeyEnv: "TEST_API_KEY",
+      client: {
+        chat: {
+          completions: {
+            create(body) {
+              capturedRequest = body;
+              return Promise.resolve((async function* () {
+                await Promise.resolve();
+                yield compatibleChunk({
+                  id: "chat-thinking",
+                  model: "deepseek-thinking",
+                  created: 1,
+                  object: "chat.completion.chunk",
+                  choices: [
+                    {
+                      index: 0,
+                      finish_reason: null,
+                      delta: { reasoning_content: "先检查目录" },
+                    },
+                  ],
+                });
+                yield compatibleChunk({
+                  id: "chat-thinking",
+                  model: "deepseek-thinking",
+                  created: 1,
+                  object: "chat.completion.chunk",
+                  choices: [{ index: 0, finish_reason: "stop", delta: {} }],
+                });
+              })());
+            },
+          },
+        },
+      },
+    });
+    const thinkingRequest = request("deepseek-thinking");
+    thinkingRequest.messages.push(
+      {
+        role: "assistant",
+        content: "",
+        reasoningContent: "需要读取文件",
+        toolCalls: [
+          { callId: "call-1", name: "fs.read", arguments: "{\"path\":\"a.txt\"}" },
+        ],
+      },
+      {
+        role: "tool",
+        content: "file content",
+        toolCallId: "call-1",
+        toolName: "fs.read",
+        toolCalls: [],
+      },
+    );
+
+    const events = await collect(provider.stream(thinkingRequest));
+
+    expect(events).toContainEqual({ type: "REASONING_DELTA", text: "先检查目录" });
+    const messages = (capturedRequest as { messages?: unknown[] } | undefined)?.messages;
+    expect(messages).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: "assistant",
+          reasoning_content: "需要读取文件",
+          tool_calls: [expect.objectContaining({ id: "call-1" })],
+        }),
+        expect.objectContaining({ role: "tool", tool_call_id: "call-1" }),
+      ]),
+    );
+  });
+
   it.each([
     {
       name: "OpenAI",
