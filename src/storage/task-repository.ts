@@ -72,6 +72,20 @@ export class TaskRepository {
     return this.requireById(id);
   }
 
+  public recordIteration(id: string, progressScore: number, updatedAt: string): Task {
+    const task = this.requireById(id);
+    this.db
+      .update(tasks)
+      .set({
+        iterationCount: task.iterationCount + 1,
+        progressScore: Math.round(progressScore * 10_000),
+        updatedAt,
+      })
+      .where(eq(tasks.id, id))
+      .run();
+    return this.requireById(id);
+  }
+
   public listEvents(taskId: string): readonly schema.TaskEventRow[] {
     return this.db
       .select()

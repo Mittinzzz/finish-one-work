@@ -56,7 +56,7 @@ function workerSelection(overrides: Record<string, unknown> = {}): unknown {
 
 
 describe("RoleSelection policy", () => {
-  it("accepts a candidate role and computes the tool intersection", () => {
+  it("accepts a candidate role and grants only requested tools inside the intersection", () => {
     const validated = validateRoleSelection(
       workerSelection(),
       routingContext(),
@@ -66,7 +66,7 @@ describe("RoleSelection policy", () => {
       ["fs.read", "fs.edit", "shell.run"],
     );
     expect(validated.role.id).toBe("worker");
-    expect(validated.allowedTools).toEqual(["fs.read", "fs.edit", "shell.run"]);
+    expect(validated.allowedTools).toEqual(["fs.read", "fs.edit"]);
   });
 
   it("rejects unregistered and non-candidate roles", () => {

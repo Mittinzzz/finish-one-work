@@ -1674,14 +1674,13 @@ externalWrite: ask
 
 ## 28. 实施记录
 
-当前状态：设计文档 v1.0 已定版，M0 所需产品、技术、命名与安全决策均已确认，尚未开始编码。
+当前状态：M0 已完成并标记 `finish-m0`，完成提交为 `4b5d8fe727a029a6f666d0a87a3df5b29f7db56d`。M1 已在分支 `finish/m1-deterministic-loop` 完成 Fake Planner、确定性 RoleRouter、候选过滤、工具注册、Iteration、Evidence、Checkpoint、命令 Verifier、预算控制和 CLI 接线，并通过主环境、Node.js 22 隔离环境、真实 CLI、数据库正反 migration 和安全边界验收；完成提交以 `finish-m1^{commit}` 查询。
 
 下一步：
 
-1. 按 M0 创建 `finish-one-thing` 项目骨架，并提供 `finish` 可执行命令。
-2. 建立 Git 初始基线，记录 Commit SHA、当前分支和工作区状态。
-3. 按第 22 章里程碑顺序实现，每个里程碑通过统一门禁后提交并创建 Tag。
-4. 用户后续仍可修改本文档；影响既有决策的修改必须增加版本记录并同步相关需求、接口和验收条件。
+1. M2 接入统一 ModelProvider、多模型适配器和 ReAct Runtime，不把供应商 SDK 的 Agent 编排语义引入核心循环。
+2. M2 继续复用 M1 的 RoleRouter、Tool Registry、预算、Evidence 和 Checkpoint，不复制第二套状态机。
+3. 用户后续仍可修改本文档；影响既有决策的修改必须增加版本记录并同步相关需求、接口和验收条件。
 
 变更记录：
 

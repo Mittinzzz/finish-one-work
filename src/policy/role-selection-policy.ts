@@ -77,11 +77,11 @@ export function validateRoleSelection(
   }
   assertBudgetWithinLimit(selection.requestedBudget, context, role);
 
-  const allowedTools = role.tools.filter(
+  const allowedToolIntersection = role.tools.filter(
     (tool) => taskAllowedTools.includes(tool) && parentAllowedTools.includes(tool),
   );
   const disallowedRequestedTools = selection.requestedTools.filter(
-    (tool) => !allowedTools.includes(tool),
+    (tool) => !allowedToolIntersection.includes(tool),
   );
   if (disallowedRequestedTools.length > 0) {
     throw new RoleSelectionPolicyError(
@@ -93,5 +93,5 @@ export function validateRoleSelection(
     throw new RoleSelectionPolicyError("worker selection confidence is below 0.6");
   }
 
-  return { ...selection, role, allowedTools };
+  return { ...selection, role, allowedTools: selection.requestedTools };
 }

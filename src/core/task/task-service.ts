@@ -44,6 +44,15 @@ export class TaskService {
     return this.repository.list();
   }
 
+  public events(id: string): ReturnType<TaskRepository["listEvents"]> {
+    this.repository.requireById(id);
+    return this.repository.listEvents(id);
+  }
+
+  public recordIteration(id: string, progressScore: number): Task {
+    return this.repository.recordIteration(id, progressScore, new Date().toISOString());
+  }
+
   public transition(id: string, to: TaskStatus): Task {
     const task = this.repository.requireById(id);
     assertTaskTransition(task.status, to);
