@@ -7,6 +7,7 @@ import { loadConfig } from "../config/config.js";
 import { requireGitWorkspace } from "../policy/workspace-policy.js";
 import { ModelProviderIdSchema } from "../runtime/model/types.js";
 import { FinishError } from "../shared/errors.js";
+import { runInteractive } from "./interactive.js";
 
 interface GlobalOptions {
   dataDir?: string;
@@ -46,7 +47,42 @@ export function createProgram(): Command {
     .version("0.1.0")
     .option("--data-dir <path>", "运行数据目录，默认 <workspace>/.finish")
     .option("--database <path>", "SQLite 数据库路径")
-    .option("--log-level <level>", "日志级别", "info");
+    .option("--log-level <level>", "日志级别", "info")
+    .action((_options: GlobalOptions, command: Command) => {
+      const options = command.opts<GlobalOptions>();
+      return runInteractive({
+        workspacePath: process.cwd(),
+        ...(options.dataDir ? { dataDirectory: options.dataDir } : {}),
+        ...(options.database ? { databasePath: options.database } : {}),
+        logLevel: options.logLevel,
+      });
+    });
+
+  program
+    .command("chat")
+    .description("进入连续对话的交互式终端")
+    .argument("[workspace]", "Git 工作区", process.cwd())
+    .option("--provider <id>", "openai | anthropic | gemini | openai-compatible")
+    .option("--model <model>", "模型名称")
+    .action(
+      (
+        workspace: string,
+        options: { provider?: string; model?: string },
+        command: Command,
+      ) => {
+        const globals = command.optsWithGlobals<GlobalOptions>();
+        return runInteractive({
+          workspacePath: workspace,
+          ...(globals.dataDir ? { dataDirectory: globals.dataDir } : {}),
+          ...(globals.database ? { databasePath: globals.database } : {}),
+          logLevel: globals.logLevel,
+          ...(options.provider
+            ? { providerId: ModelProviderIdSchema.parse(options.provider) }
+            : {}),
+          ...(options.model ? { model: options.model } : {}),
+        });
+      },
+    );
 
   program
     .command("init")

@@ -225,6 +225,37 @@ describe("ReActRuntime", () => {
     await expect(access(artifactDirectory)).resolves.toBeUndefined();
   });
 
+  it("places conversation history before the current local objective", async () => {
+    const root = await workspace();
+    const provider = new ScriptedProvider([
+      [{ type: "TEXT_DELTA", text: resultDecision("连续回答") }, done()],
+    ]);
+    const tools = new ToolRegistry([]);
+    const { runtime } = setup(provider, root, tools);
+
+    await collect(
+      runtime,
+      input(root, {
+        objective: "当前问题",
+        messages: [
+          { role: "user", content: "上一个问题", toolCalls: [] },
+          { role: "assistant", content: "上一个回答", toolCalls: [] },
+        ],
+      }),
+    );
+
+    const messages = provider.requests[0]?.messages ?? [];
+    expect(messages.map((message) => message.role)).toEqual([
+      "system",
+      "system",
+      "user",
+      "assistant",
+      "user",
+    ]);
+    expect(messages[1]?.content).toContain("STRUCTURED_OUTPUT_FALLBACK");
+    expect(messages.at(-1)?.content).toContain('"localObjective":"当前问题"');
+  });
+
   it("blocks and records an ungranted shell command requested by the model", async () => {
     const root = await workspace();
     const provider = new ScriptedProvider([

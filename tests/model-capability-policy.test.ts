@@ -46,6 +46,11 @@ describe("ModelCapabilityPolicy", () => {
     );
     expect(result.request.allowParallelToolCalls).toBe(false);
     expect(result.request.responseSchema).toBeUndefined();
+    expect(result.request.messages).toHaveLength(2);
+    expect(result.request.messages[0]?.role).toBe("system");
+    expect(result.request.messages[0]?.content).toContain("STRUCTURED_OUTPUT_FALLBACK");
+    expect(result.request.messages[0]?.content).toContain('"type":"object"');
+    expect(result.request.messages[1]).toMatchObject({ role: "user", content: "test" });
     expect(result.degradations).toEqual([
       "parallel tool calls disabled",
       "structured output downgraded to validated text JSON",

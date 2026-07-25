@@ -92,6 +92,7 @@ export class ReActRuntime {
     const definitions = modelTools(this.tools, grantedTools);
     let messages: InternalModelMessage[] = [
       systemMessage(role.description, role.systemPromptRef, grantedTools),
+      ...input.messages,
       {
         role: "user",
         content: JSON.stringify({
@@ -100,7 +101,6 @@ export class ReActRuntime {
         }),
         toolCalls: [],
       },
-      ...input.messages,
     ];
     let modelCalls = 0;
     let toolCalls = 0;

@@ -9,4 +9,12 @@ describe("loadConfig", () => {
     expect(config.dataDirectory).toBe(resolve("/tmp/finish-project/.finish"));
     expect(config.databasePath).toBe(resolve("/tmp/finish-project/.finish/finish.db"));
   });
+
+  it("preserves the SQLite in-memory database marker", () => {
+    const config = loadConfig({
+      workspacePath: "/tmp/finish-project",
+      databasePath: ":memory:",
+    });
+    expect(config.databasePath).toBe(":memory:");
+  });
 });

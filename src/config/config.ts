@@ -33,9 +33,11 @@ export function loadConfig(input: AppConfigInput = {}): AppConfig {
   const dataDirectory = resolve(
     parsed.dataDirectory ?? process.env.FINISH_DATA_DIR ?? resolve(workspacePath, ".finish"),
   );
-  const databasePath = resolve(
-    parsed.databasePath ?? process.env.FINISH_DB_PATH ?? resolve(dataDirectory, "finish.db"),
-  );
+  const configuredDatabasePath =
+    parsed.databasePath ?? process.env.FINISH_DB_PATH ?? resolve(dataDirectory, "finish.db");
+  const databasePath = configuredDatabasePath === ":memory:"
+    ? configuredDatabasePath
+    : resolve(configuredDatabasePath);
 
   return {
     workspacePath,

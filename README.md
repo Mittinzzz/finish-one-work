@@ -2,13 +2,49 @@
 
 `finish-one-thing` 是一个面向长任务的本地 Agent CLI。它以 Completion Contract 定义完成标准，通过显式状态机、角色权限、证据、预算和检查点控制循环执行。
 
-当前实现阶段：M2 多模型 ReAct Runtime。已包含 M1 的确定性循环，以及统一 `ModelProvider`、OpenAI Responses、Anthropic Messages、Google Gen AI、OpenAI-compatible Chat Completions、能力策略、结构化 Turn 决策、一次格式修复、模型候选选择、权限 Hook、Artifact 压缩和受限本地工具。
+当前实现阶段：M2 多模型 ReAct Runtime，并新增了面向日常使用的交互式终端。已包含 M1 的确定性循环，以及统一 `ModelProvider`、OpenAI Responses、Anthropic Messages、Google Gen AI、OpenAI-compatible Chat Completions、能力策略、结构化 Turn 决策、一次格式修复、模型候选选择、权限 Hook、Artifact 压缩和受限本地工具。
 
-M3 才会加入持久化 Agent Instance、递归 Dispatch、父子预算与取消传播；M2 的 `REQUEST_DELEGATION` 只生成结构化事件，不创建子实例。
+M3 才会加入持久化 Agent Instance、递归 Dispatch、父子预算与取消传播；当前的 `REQUEST_DELEGATION` 只生成结构化事件，不创建子实例。
+
+## 快速开始
+
+首次在本仓库构建并链接命令：
+
+```bash
+npm ci
+npm run build
+npm link
+```
+
+把模型配置统一放在用户目录，文件权限必须为 `600`：
+
+```bash
+mkdir -p ~/.finish
+chmod 700 ~/.finish
+nano ~/.finish/model-keys.env
+chmod 600 ~/.finish/model-keys.env
+```
+
+DeepSeek 示例：
+
+```bash
+DEEPSEEK_API_KEY='你的密钥'
+FINISH_OPENAI_COMPATIBLE_MODEL='deepseek-v4-flash'
+```
+
+之后进入任意 Git 项目，只需执行：
+
+```bash
+finish
+```
+
+直接输入自然语言任务即可。分析类请求自动使用只读 Explorer；检测到修改、创建、修复或运行测试意图时，会在本轮开始前询问写入授权。交互命令包括 `/model`、`/status`、`/history`、`/clear`、`/help` 和 `/exit`。也可以用 `finish chat /path/to/project` 显式指定工作区。
+
+每个用户请求会创建一个可审计 Task，数据默认保存到目标项目的 `.finish/finish.db`。交互会话保留最近上下文，但 M3 前不会递归创建子智能体。
 
 ## 环境
 
-- Node.js 22 或更高版本
+- Node.js 20.19 或更高版本；Node.js 22 是主要验收版本
 - npm
 - Git
 
@@ -24,7 +60,7 @@ npm run build
 
 ## 模型配置
 
-原生 Provider 只从环境变量读取密钥，不把密钥写入模型上下文、SQLite 或日志：
+交互模式启动时自动读取 `~/.finish/model-keys.env`，并拒绝权限比 `600` 更宽的文件。已存在的进程环境变量优先，不会被文件覆盖。Provider 不把密钥写入模型上下文、SQLite 或日志：
 
 ```bash
 export OPENAI_API_KEY=...
@@ -38,7 +74,7 @@ OpenAI-compatible 默认使用 DeepSeek：
 export DEEPSEEK_API_KEY=...
 export FINISH_OPENAI_COMPATIBLE_BASE_URL=https://api.deepseek.com
 export FINISH_OPENAI_COMPATIBLE_API_KEY_ENV=DEEPSEEK_API_KEY
-export FINISH_OPENAI_COMPATIBLE_MODEL=deepseek-chat
+export FINISH_OPENAI_COMPATIBLE_MODEL=deepseek-v4-flash
 ```
 
 通义千问等兼容服务可通过相同三个 `FINISH_OPENAI_COMPATIBLE_*` 变量切换。未通过契约测试的兼容服务不能标记为已验证支持。
