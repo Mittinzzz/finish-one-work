@@ -1,0 +1,126 @@
+import type { AgentRoleDefinition } from "./types.js";
+
+const commonRuntime = {
+  loop: "react" as const,
+  maxTurns: 30,
+  maxToolCalls: 60,
+};
+
+export const DEFAULT_ROLES: readonly AgentRoleDefinition[] = [
+  {
+    id: "orchestrator",
+    version: "1.0.0",
+    description: "维护全局目标、构造局部目标、选择角色并控制任务预算",
+    systemPromptRef: "prompts/orchestrator@1",
+    capabilities: ["plan", "coordinate", "route", "recover"],
+    tools: ["task.get_state", "task.update_plan", "agent.dispatch", "verify.run"],
+    routing: {
+      useWhen: ["任务需要全局分解、协调、重规划或恢复"],
+      doNotUseWhen: ["局部工作可以由更小权限角色完成"],
+      priority: 100,
+    },
+    runtime: commonRuntime,
+    delegation: {
+      enabled: true,
+      allowedRoles: ["explorer", "worker", "verifier"],
+      maxDepth: 2,
+      maxChildren: 3,
+      maxParallelChildren: 2,
+      budgetShareLimit: 0.8,
+    },
+    completion: {
+      requireArtifacts: false,
+      requireEvidence: true,
+      requireLocalVerification: true,
+    },
+  },
+  {
+    id: "explorer",
+    version: "1.0.0",
+    description: "以最小只读权限调查代码、日志、文档和未知项",
+    systemPromptRef: "prompts/explorer@1",
+    capabilities: ["inspect", "search", "analyze"],
+    tools: ["fs.list", "fs.read", "fs.search", "shell.readonly", "git.status", "git.diff"],
+    routing: {
+      useWhen: ["存在阻塞性未知项且当前步骤不应写入"],
+      doNotUseWhen: ["修改目标与失败差异已经明确"],
+      priority: 80,
+    },
+    runtime: { ...commonRuntime, maxTurns: 15, maxToolCalls: 30 },
+    delegation: {
+      enabled: true,
+      allowedRoles: ["explorer"],
+      maxDepth: 2,
+      maxChildren: 3,
+      maxParallelChildren: 2,
+      budgetShareLimit: 0.5,
+    },
+    completion: {
+      requireArtifacts: false,
+      requireEvidence: true,
+      requireLocalVerification: false,
+    },
+  },
+  {
+    id: "worker",
+    version: "1.0.0",
+    description: "在边界清晰的局部目标内修改文件并提供执行证据",
+    systemPromptRef: "prompts/worker@1",
+    capabilities: ["inspect", "edit", "test"],
+    tools: [
+      "fs.list",
+      "fs.read",
+      "fs.search",
+      "fs.edit",
+      "shell.run",
+      "git.status",
+      "git.diff",
+    ],
+    routing: {
+      useWhen: ["修改目标、影响范围、失败差异与局部标准均明确"],
+      doNotUseWhen: ["根因尚不明确", "只需要独立验收"],
+      priority: 70,
+    },
+    runtime: commonRuntime,
+    delegation: {
+      enabled: true,
+      allowedRoles: ["explorer"],
+      maxDepth: 2,
+      maxChildren: 3,
+      maxParallelChildren: 2,
+      budgetShareLimit: 0.4,
+    },
+    completion: {
+      requireArtifacts: true,
+      requireEvidence: true,
+      requireLocalVerification: true,
+    },
+  },
+  {
+    id: "verifier",
+    version: "1.0.0",
+    description: "独立验证候选产物和完成标准，不继承 Worker 的结论",
+    systemPromptRef: "prompts/verifier@1",
+    capabilities: ["inspect", "verify", "test"],
+    tools: ["fs.list", "fs.read", "fs.search", "shell.test", "git.status", "git.diff"],
+    routing: {
+      useWhen: ["已有候选产物但尚未独立验证"],
+      doNotUseWhen: ["需要修改被验证产物"],
+      priority: 90,
+    },
+    runtime: { ...commonRuntime, maxTurns: 15, maxToolCalls: 30 },
+    delegation: {
+      enabled: true,
+      allowedRoles: ["explorer"],
+      maxDepth: 2,
+      maxChildren: 3,
+      maxParallelChildren: 2,
+      budgetShareLimit: 0.4,
+    },
+    completion: {
+      requireArtifacts: false,
+      requireEvidence: true,
+      requireLocalVerification: true,
+    },
+  },
+];
