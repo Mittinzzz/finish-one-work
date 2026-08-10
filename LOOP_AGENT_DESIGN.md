@@ -795,6 +795,8 @@ interface Tool<I, O> {
 - `fs.edit`：精确编辑文件。
 - `shell.run`：运行允许的命令。
 - `git.status`、`git.diff`：读取变更。
+- `web.search`：通过固定搜索端点只读检索公开网页，返回标题、链接和摘要。
+- `web.fetch`：读取 `web.search` 筛选出的公开 HTTP/HTTPS 页面正文，返回来源 URL、标题、可引用文本与截断信息；拒绝本机、私网、保留地址、非标准端口和非文本响应，并限制超时、重定向与响应体大小。
 - `git.capture_baseline`：记录分支、HEAD SHA、工作区状态及用户已有修改。
 - `git.commit`、`git.tag`：在验收门禁通过后创建本地原子提交和里程碑 Tag。
 - `git.rollback`：按已记录基线执行受策略保护的非破坏性回退。
@@ -806,7 +808,7 @@ interface Tool<I, O> {
 ### 11.3 后续工具
 
 - 浏览器自动化。
-- HTTP/API。
+- 任意不受目标地址策略约束的 HTTP/API。
 - MCP Server。
 - RAG 检索。
 - 通知、定时器和事件订阅。
@@ -1370,7 +1372,7 @@ transientRetryCount: 3
 stagnationThreshold: 3
 shellTimeoutSeconds: 120
 roleSelectionConfidenceThreshold: 0.6
-networkAccess: false
+networkAccess: controlled-search-only
 externalWrite: ask
 ```
 

@@ -38,7 +38,7 @@ FINISH_OPENAI_COMPATIBLE_MODEL='deepseek-v4-flash'
 finish
 ```
 
-Git 项目中为可读写模式，修改文件或运行测试前会询问授权；普通目录中自动进入安全聊天模式，不开放文件和命令工具。要分析或修改项目文件，请先进入对应 Git 项目。交互命令包括 `/model`、`/status`、`/history`、`/clear`、`/help` 和 `/exit`。也可以用 `finish chat /path/to/project` 显式指定工作区。
+任意普通目录均为可读写模式，不要求初始化 Git；非 Git 目录会自动跳过 `git.status`、`git.diff` 等 Git 专用能力，不影响其他读写和检查。Orchestrator 只有在实际准备派发写入任务时才会询问授权。Explorer 可通过受控的 `web.search` 检索公开网页，再通过 `web.fetch` 读取官方或权威来源的正文；涉及最新资料或外部事实的任务不再遍历本地目录寻找答案，也不再只依赖搜索摘要。交互命令包括 `/model`、`/status`、`/history`、`/clear`、`/help` 和 `/exit`。也可以用 `finish chat /path/to/project` 显式指定工作目录。
 
 每个用户请求会创建一个可审计 Task，数据默认保存到工作区的 `.finish/finish.db`。交互会话保留最近上下文，但 M3 前不会递归创建子智能体。
 
@@ -46,7 +46,7 @@ Git 项目中为可读写模式，修改文件或运行测试前会询问授权�
 
 - Node.js 20.19 或更高版本；Node.js 22 是主要验收版本
 - npm
-- Git
+- Git（可选，仅 `git.status`、`git.diff` 等 Git 专用工具需要）
 
 ```bash
 npm ci
@@ -95,7 +95,7 @@ node dist/cli/index.js react run <task-id> \
   --provider anthropic \
   --model claude-sonnet-4-6 \
   --role explorer \
-  --allow-tool fs.list fs.read fs.search git.status git.diff
+  --allow-tool fs.list fs.read fs.search web.search web.fetch git.status git.diff
 ```
 
 Worker 的本地写工具还需要显式 `--allow-write`：
@@ -131,7 +131,7 @@ node dist/cli/index.js task evidence "$TASK_ID"
 node dist/cli/index.js task events "$TASK_ID"
 ```
 
-运行数据默认保存在目标 Git 工作区的 `.finish/finish.db`，Artifact 保存于 `.finish/artifacts/`，这些目录不应提交。
+运行数据默认保存在目标工作目录的 `.finish/finish.db`，Artifact 保存于 `.finish/artifacts/`；若该目录同时是 Git 仓库，这些运行数据不应提交。
 
 ## 安全边界
 
@@ -142,6 +142,8 @@ node dist/cli/index.js task events "$TASK_ID"
 - 文件工具校验工作区真实路径并拒绝符号链接逃逸；大输出保存为 Artifact，只把头尾采样和引用放入上下文。
 - 只有确定性 Verifier 的全部必需标准通过，根 Task 才能进入 `COMPLETED`；模型的局部 `RETURN_RESULT` 不能修改 Task 完成状态。
 - MVP 默认不允许任意外网工具、供应商 Agent SDK、自动 Push、发布或部署。
+- `web.search` 只访问固定搜索端点并返回公开网页的标题、链接和摘要。
+- `web.fetch` 只读访问公开的标准 HTTP/HTTPS URL，拒绝 URL 凭据、本机、私网、链路本地、保留地址、非标准端口及非文本响应，并限制超时、重定向、响应体和输出长度。Shell 仍拒绝网络访问。
 
 ## 测试证据
 

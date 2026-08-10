@@ -1,11 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough, Readable, Writable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import {
-  chooseRole,
   formatAgentEvent,
   loadLocalModelEnvironment,
   runInteractive,
@@ -25,19 +23,13 @@ class TextOutput extends Writable {
   }
 }
 
-async function gitWorkspace(): Promise<string> {
+async function temporaryWorkspace(): Promise<string> {
   return mkdtemp(join(tmpdir(), "finish-interactive-"));
-}
-
-async function initializedGitWorkspace(): Promise<string> {
-  const root = await gitWorkspace();
-  execFileSync("git", ["-C", root, "init", "-q"]);
-  return root;
 }
 
 describe("interactive CLI", () => {
   it("loads local model environment without replacing an existing value", async () => {
-    const home = await gitWorkspace();
+    const home = await temporaryWorkspace();
     await mkdir(join(home, ".finish"));
     const envFile = join(home, ".finish", "model-keys.env");
     await writeFile(
@@ -68,7 +60,7 @@ describe("interactive CLI", () => {
   });
 
   it.runIf(process.platform !== "win32")("rejects an environment file with broad permissions", async () => {
-    const home = await gitWorkspace();
+    const home = await temporaryWorkspace();
     await mkdir(join(home, ".finish"));
     const envFile = join(home, ".finish", "model-keys.env");
     await writeFile(envFile, "INTERACTIVE_TEST_KEY=value\n", "utf8");
@@ -76,13 +68,53 @@ describe("interactive CLI", () => {
     expect(() => loadLocalModelEnvironment(home)).toThrow("权限过宽");
   });
 
-  it("uses Explorer for analysis and Worker for changes", () => {
-    expect(chooseRole("分析这个项目有哪些问题")).toBe("explorer");
-    expect(chooseRole("修复第一个问题并运行测试")).toBe("worker");
-    expect(chooseRole("优化界面，现在太难看了")).toBe("worker");
-  });
-
   it("renders result and tool events as concise terminal text", () => {
+    expect(
+      formatAgentEvent({
+        type: "TURN_STARTED",
+        turn: 1,
+      }),
+    ).toContain("步骤 1");
+    const modelFinishedEvent = {
+      type: "MODEL_FINISHED" as const,
+      turn: 1,
+      usage: null,
+      degradations: ["structured output downgraded to validated text JSON"],
+    };
+    expect(formatAgentEvent(modelFinishedEvent)).toBeNull();
+    const seenModelDegradations = new Set<string>();
+    expect(
+      formatAgentEvent(modelFinishedEvent, undefined, {
+        showModelDegradations: true,
+        seenModelDegradations,
+      }),
+    ).toContain("模型降级 structured output downgraded to validated text JSON");
+    expect(
+      formatAgentEvent(modelFinishedEvent, undefined, {
+        showModelDegradations: true,
+        seenModelDegradations,
+      }),
+    ).toBeNull();
+    const decision = formatAgentEvent({
+      type: "DECISION",
+      turn: 1,
+      decision: {
+        decision: "CALL_TOOL",
+        reason: "需要先定位终端入口",
+        expectedProgress: "找到负责输出的文件",
+        payload: {
+          name: "fs.read",
+          input: { path: "src/cli/interactive.ts", content: "不应显示的内容" },
+        },
+        fallback: "搜索相关符号",
+      },
+      repaired: true,
+    });
+    expect(decision).toContain("原因 需要先定位终端入口");
+    expect(decision).toContain("预期 找到负责输出的文件");
+    expect(decision).toContain("fs.read path=src/cli/interactive.ts");
+    expect(decision).toContain("决策格式已自动修复");
+    expect(decision).not.toContain("不应显示的内容");
     expect(
       formatAgentEvent({
         type: "TOOL_FINISHED",
@@ -108,8 +140,8 @@ describe("interactive CLI", () => {
 
   it("runs status and exit commands without a model request", async () => {
     const output = new TextOutput();
-    const workspacePath = await initializedGitWorkspace();
-    const modelEnvironmentHome = await gitWorkspace();
+    const workspacePath = await temporaryWorkspace();
+    const modelEnvironmentHome = await temporaryWorkspace();
     await runInteractive({
       workspacePath,
       databasePath: ":memory:",
@@ -126,50 +158,39 @@ describe("interactive CLI", () => {
     expect(output.value).toContain(compactPath(await realpath(workspacePath)));
     expect(output.value).not.toContain(String.fromCharCode(27));
     expect(output.value).toContain("会话已结束");
+    expect(output.value).toContain("可读写 · 写入前确认");
   });
 
-  it("starts in safe-chat mode outside Git and rejects write-intent prompts", async () => {
+  it("starts ordinary prompts through Orchestrator outside Git instead of pre-blocking them", async () => {
     const output = new TextOutput();
-    const workspacePath = await gitWorkspace();
-    const modelEnvironmentHome = await gitWorkspace();
-    await runInteractive({
-      workspacePath,
-      databasePath: ":memory:",
-      providerId: "openai-compatible",
-      model: "offline-test-model",
-      modelEnvironmentHome,
-      input: Readable.from(["/status\n", "修复这个目录里的文件\n", "/exit\n"]),
-      output,
-      logLevel: "silent",
-    });
+    const workspacePath = await temporaryWorkspace();
+    const modelEnvironmentHome = await temporaryWorkspace();
+    const previousApiKeyEnvironment = process.env.FINISH_OPENAI_COMPATIBLE_API_KEY_ENV;
+    process.env.FINISH_OPENAI_COMPATIBLE_API_KEY_ENV = "FINISH_MISSING_INTERACTIVE_TEST_API_KEY";
+    delete process.env.FINISH_MISSING_INTERACTIVE_TEST_API_KEY;
+    try {
+      await runInteractive({
+        workspacePath,
+        databasePath: ":memory:",
+        providerId: "openai-compatible",
+        model: "offline-test-model",
+        modelEnvironmentHome,
+        input: Readable.from(["/status\n", "修复这个目录里的文件\n", "/exit\n"]),
+        output,
+        logLevel: "silent",
+      });
+    } finally {
+      if (previousApiKeyEnvironment === undefined) {
+        delete process.env.FINISH_OPENAI_COMPATIBLE_API_KEY_ENV;
+      } else {
+        process.env.FINISH_OPENAI_COMPATIBLE_API_KEY_ENV = previousApiKeyEnvironment;
+      }
+    }
     expect(output.value).toContain(compactPath(workspacePath));
-    expect(output.value).toContain("安全聊天 · 本地工具关闭");
-    expect(output.value).toContain("当前目录不是 Git 仓库，无法写入");
+    expect(output.value).toContain("可读写 · 写入前确认");
+    expect(output.value).toContain("启动多 Agent 编排");
+    expect(output.value).toContain("Orchestrator 主 Agent");
+    expect(output.value).not.toContain("当前目录不是 Git 仓库，无法写入");
     expect(output.value).toContain("会话已结束");
-  });
-
-  it("asks for confirmation before a write-intent prompt", async () => {
-    const input = new PassThrough();
-    const output = new TextOutput();
-    const workspacePath = await initializedGitWorkspace();
-    const modelEnvironmentHome = await gitWorkspace();
-    const running = runInteractive({
-      workspacePath,
-      databasePath: ":memory:",
-      providerId: "openai-compatible",
-      model: "offline-test-model",
-      modelEnvironmentHome,
-      input,
-      output,
-      logLevel: "silent",
-    });
-    input.write("修复第一个问题\n");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    input.write("n\n");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    input.end("/exit\n");
-    await running;
-    expect(output.value).toContain("可能修改文件并运行检查");
-    expect(output.value).toContain("已取消本轮写操作");
   });
 });

@@ -4,7 +4,6 @@ import { Command } from "commander";
 import { RunnableRoleIdSchema } from "../agent/roles/types.js";
 import { createAppContext } from "../app/context.js";
 import { loadConfig } from "../config/config.js";
-import { requireGitWorkspace } from "../policy/workspace-policy.js";
 import { ModelProviderIdSchema } from "../runtime/model/types.js";
 import { FinishError } from "../shared/errors.js";
 import { runInteractive } from "./interactive.js";
@@ -61,7 +60,7 @@ export function createProgram(): Command {
   program
     .command("chat")
     .description("进入连续对话的交互式终端")
-    .argument("[workspace]", "Git 工作区", process.cwd())
+    .argument("[workspace]", "工作目录", process.cwd())
     .option("--provider <id>", "openai | anthropic | gemini | openai-compatible")
     .option("--model <model>", "模型名称")
     .action(
@@ -86,11 +85,11 @@ export function createProgram(): Command {
 
   program
     .command("init")
-    .description("在 Git 工作区初始化 .finish 数据库")
-    .argument("[workspace]", "Git 工作区", process.cwd())
+    .description("在工作目录初始化 .finish 数据库")
+    .argument("[workspace]", "工作目录", process.cwd())
     .action((workspace: string, _options: unknown, command: Command) => {
-      const workspaceRoot = requireGitWorkspace(workspace);
-      return withContext(command, workspaceRoot, (context) => {
+      const workspacePath = resolve(workspace);
+      return withContext(command, workspacePath, (context) => {
         printJson({
           status: "initialized",
           workspacePath: context.config.workspacePath,
@@ -110,7 +109,7 @@ export function createProgram(): Command {
     .requiredOption("--title <title>", "任务标题")
     .requiredOption("--objective <objective>", "任务目标")
     .requiredOption("--verify-command <command>", "成功时退出码为 0 的验证命令")
-    .option("--workspace <path>", "Git 工作区", process.cwd())
+    .option("--workspace <path>", "工作目录", process.cwd())
     .option("--constraint <value...>", "任务限制", [])
     .action(
       (
@@ -123,12 +122,12 @@ export function createProgram(): Command {
         },
         command: Command,
       ) => {
-        const workspaceRoot = requireGitWorkspace(options.workspace);
-        return withContext(command, workspaceRoot, (context) => {
+        const workspacePath = resolve(options.workspace);
+        return withContext(command, workspacePath, (context) => {
           const created = context.tasks.create({
             title: options.title,
             objective: options.objective,
-            workspacePath: workspaceRoot,
+            workspacePath,
             completionContract: {
               objective: options.objective,
               successCriteria: [
@@ -155,7 +154,7 @@ export function createProgram(): Command {
     .command("run")
     .description("用 M1 Fake Planner 执行确定性循环")
     .argument("<task-id>", "任务 ID")
-    .option("--workspace <path>", "Git 工作区", process.cwd())
+    .option("--workspace <path>", "工作目录", process.cwd())
     .option("--write-file <path>", "首轮写入的工作区相对路径")
     .option("--content <text>", "写入文件的 UTF-8 内容")
     .action(
@@ -186,7 +185,7 @@ export function createProgram(): Command {
   task
     .command("list")
     .description("列出当前数据库中的任务")
-    .option("--workspace <path>", "Git 工作区", process.cwd())
+    .option("--workspace <path>", "工作目录", process.cwd())
     .action((options: { workspace: string }, command: Command) =>
       withContext(command, resolve(options.workspace), (context) => printJson(context.tasks.list())),
     );
@@ -195,7 +194,7 @@ export function createProgram(): Command {
     .command("show")
     .description("按 ID 查询任务")
     .argument("<task-id>", "任务 ID")
-    .option("--workspace <path>", "Git 工作区", process.cwd())
+    .option("--workspace <path>", "工作目录", process.cwd())
     .action((taskId: string, options: { workspace: string }, command: Command) =>
       withContext(command, resolve(options.workspace), (context) =>
         printJson(context.tasks.get(taskId)),
@@ -206,7 +205,7 @@ export function createProgram(): Command {
     .command("events")
     .description("查询 Task 追加式审计事件")
     .argument("<task-id>", "任务 ID")
-    .option("--workspace <path>", "Git 工作区", process.cwd())
+    .option("--workspace <path>", "工作目录", process.cwd())
     .action((taskId: string, options: { workspace: string }, command: Command) =>
       withContext(command, resolve(options.workspace), (context) =>
         printJson(context.tasks.events(taskId)),
@@ -217,7 +216,7 @@ export function createProgram(): Command {
     .command("iterations")
     .description("查询 Task 的持久化 Iteration")
     .argument("<task-id>", "任务 ID")
-    .option("--workspace <path>", "Git 工作区", process.cwd())
+    .option("--workspace <path>", "工作目录", process.cwd())
     .action((taskId: string, options: { workspace: string }, command: Command) =>
       withContext(command, resolve(options.workspace), (context) =>
         printJson(context.runtime.listIterations(taskId)),
@@ -228,7 +227,7 @@ export function createProgram(): Command {
     .command("evidence")
     .description("查询 Task 的持久化 Evidence")
     .argument("<task-id>", "任务 ID")
-    .option("--workspace <path>", "Git 工作区", process.cwd())
+    .option("--workspace <path>", "工作目录", process.cwd())
     .action((taskId: string, options: { workspace: string }, command: Command) =>
       withContext(command, resolve(options.workspace), (context) =>
         printJson(context.runtime.listEvidence(taskId)),
@@ -275,7 +274,7 @@ export function createProgram(): Command {
     .requiredOption("--provider <id>", "openai | anthropic | gemini | openai-compatible")
     .requiredOption("--model <model>", "模型名称")
     .requiredOption("--role <role>", "orchestrator | explorer | worker | verifier")
-    .option("--workspace <path>", "Git 工作区", process.cwd())
+    .option("--workspace <path>", "工作目录", process.cwd())
     .option("--allow-tool <name...>", "授予当前实例的最小工具集合", [])
     .option("--allow-write", "允许本地写风险工具", false)
     .option("--max-turns <count>", "最大 ReAct Turns", "8")
@@ -295,7 +294,7 @@ export function createProgram(): Command {
         },
         command: Command,
       ) => {
-        const workspacePath = requireGitWorkspace(options.workspace);
+        const workspacePath = resolve(options.workspace);
         return withContext(command, workspacePath, async (context) => {
           const taskRecord = context.tasks.get(taskId);
           const roleId = RunnableRoleIdSchema.parse(options.role);
@@ -327,7 +326,9 @@ export function createProgram(): Command {
             providerId: ModelProviderIdSchema.parse(options.provider),
             model: options.model,
             allowedTools: options.allowTool,
-            allowedRiskLevels: options.allowWrite ? ["read", "write"] : ["read"],
+            allowedRiskLevels: options.allowWrite
+              ? ["read", "write", "external"]
+              : ["read", "external"],
             maxTurns: Math.min(maxTurns, role.runtime.maxTurns),
             maxToolCalls: role.runtime.maxToolCalls,
             maxModelCalls,

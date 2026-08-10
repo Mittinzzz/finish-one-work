@@ -21,6 +21,7 @@ const DelegationDecisionSchema = z.object({
     objective: z.string().min(1),
     requiredCapabilities: z.array(z.string().min(1)).min(1),
     requiresWrite: z.boolean(),
+    hasCandidateArtifact: z.boolean().optional(),
     expectedOutput: z.array(z.string().min(1)).min(1),
   }),
   fallback: z.string().min(1),

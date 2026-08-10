@@ -2,6 +2,7 @@ import type { ReActCheckpoint } from "./types.js";
 
 export interface ReActCheckpointStore {
   save(checkpoint: ReActCheckpoint): Promise<void>;
+  get(instanceId: string): ReActCheckpoint | null;
 }
 
 export class InMemoryReActCheckpointStore implements ReActCheckpointStore {

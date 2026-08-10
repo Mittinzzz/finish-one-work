@@ -20,6 +20,9 @@ describe("RoleRegistry", () => {
     expect(worker.version).toBe("1.0.0");
     expect(worker.tools).toContain("fs.edit");
     expect(worker.delegation.allowedRoles).toEqual(["explorer"]);
+    expect(registry.get("explorer").tools).toContain("web.search");
+    expect(registry.get("explorer").tools).toContain("web.fetch");
+    expect(registry.get("verifier").tools).toContain("web.fetch");
     expect(registry.get("verifier").delegation.allowedRoles).toEqual(["explorer"]);
   });
 

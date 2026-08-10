@@ -10,6 +10,7 @@ import type { ModelProviderRegistry } from "../runtime/model/provider-registry.j
 import { FileArtifactStore } from "../runtime/react/artifact-store.js";
 import { InMemoryReActCheckpointStore } from "../runtime/react/checkpoint-store.js";
 import { StructuredDecisionEngine } from "../runtime/react/decision-engine.js";
+import { MultiAgentRuntime } from "../runtime/react/multi-agent-runtime.js";
 import { ReActRuntime } from "../runtime/react/react-runtime.js";
 import { createLogger } from "../shared/logger.js";
 import { openDatabase, type DatabaseHandle } from "../storage/database.js";
@@ -25,6 +26,8 @@ import { ToolRegistry } from "../tools/registry/tool-registry.js";
 import { allowedCommandTool } from "../tools/shell/allowed-command-tool.js";
 import { readonlyCommandTool } from "../tools/shell/readonly-command-tool.js";
 import { testCommandTool } from "../tools/shell/test-command-tool.js";
+import { webFetchTool } from "../tools/web/web-fetch-tool.js";
+import { webSearchTool } from "../tools/web/web-search-tool.js";
 
 export interface AppContext {
   config: AppConfig;
@@ -36,6 +39,7 @@ export interface AppContext {
   providers: ModelProviderRegistry;
   modelInvoker: ModelInvoker;
   reactRuntime: ReActRuntime;
+  multiAgentRuntime: MultiAgentRuntime;
   verifier: CommandVerifier;
   orchestrator: DeterministicOrchestrator;
   logger: ReturnType<typeof createLogger>;
@@ -58,6 +62,8 @@ export function createAppContext(config: AppConfig): AppContext {
     testCommandTool,
     gitStatusTool,
     gitDiffTool,
+    webSearchTool,
+    webFetchTool,
   ]);
   const providers = createDefaultModelProviders();
   const modelInvoker = new ModelInvoker(providers);
@@ -82,6 +88,7 @@ export function createAppContext(config: AppConfig): AppContext {
     providers,
     modelInvoker,
     reactRuntime,
+    multiAgentRuntime: new MultiAgentRuntime(reactRuntime, roles, tools),
     verifier,
     orchestrator: new DeterministicOrchestrator(
       tasks,

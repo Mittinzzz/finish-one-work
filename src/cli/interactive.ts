@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
@@ -13,6 +12,10 @@ import {
   type InternalModelMessage,
   type ModelProviderId,
 } from "../runtime/model/types.js";
+import type {
+  AgentNode,
+  MultiAgentEvent,
+} from "../runtime/react/multi-agent-runtime.js";
 import type { AgentEvent } from "../runtime/react/types.js";
 import { FinishError } from "../shared/errors.js";
 import {
@@ -46,8 +49,8 @@ const READ_TOOLS = [
   "fs.read",
   "fs.search",
   "shell.readonly",
-  "git.status",
-  "git.diff",
+  "web.search",
+  "web.fetch",
 ] as const;
 
 const WRITE_TOOLS = [
@@ -56,12 +59,10 @@ const WRITE_TOOLS = [
   "fs.search",
   "fs.edit",
   "shell.run",
-  "git.status",
-  "git.diff",
 ] as const;
 
-const WRITE_INTENT =
-  /(?:修复|修改|实现|添加|新增|删除|重构|更新|替换|创建|生成|优化|改进|美化|改成|改为|写入|运行.{0,4}(?:测试|检查)|测试|验证|fix|change|implement|add|remove|delete|refactor|update|edit|write|create|optimi[sz]e|improve|run\s+(?:tests?|lint|typecheck)|test\b)/iu;
+const TASK_TOOLS = [...new Set([...READ_TOOLS, ...WRITE_TOOLS])];
+const GIT_TOOLS = ["git.status", "git.diff"] as const;
 
 interface ConversationEntry {
   taskId: string;
@@ -86,6 +87,11 @@ export interface InteractiveOptions {
   modelEnvironmentHome?: string;
   input?: Readable;
   output?: Writable;
+}
+
+interface AgentEventDisplayOptions {
+  showModelDegradations?: boolean;
+  seenModelDegradations?: Set<string>;
 }
 
 function unquoteEnvValue(rawValue: string): string {
@@ -150,10 +156,6 @@ function hasCredential(providerId: ModelProviderId): boolean {
   return Boolean(process.env[envName]);
 }
 
-export function chooseRole(prompt: string): RunnableRoleId {
-  return WRITE_INTENT.test(prompt) ? "worker" : "explorer";
-}
-
 function shorten(value: string, maximum = 180): string {
   const compact = value.replaceAll(/\s+/gu, " ").trim();
   return compact.length <= maximum ? compact : `${compact.slice(0, maximum - 1)}…`;
@@ -172,19 +174,70 @@ function toolSummary(observation: string): string {
   return shorten(observation);
 }
 
-export function formatAgentEvent(event: AgentEvent, theme?: TerminalTheme): string | null {
+function toolGuidance(observation: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(observation);
+    if (parsed && typeof parsed === "object" && "runtimeGuidance" in parsed) {
+      const guidance = (parsed as { runtimeGuidance?: unknown }).runtimeGuidance;
+      if (typeof guidance === "string" && guidance.trim()) return shorten(guidance, 240);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function toolInputSummary(input: Readonly<Record<string, unknown>>): string {
+  const hiddenKey = /(?:content|replacement|patch|token|secret|password|api.?key)/iu;
+  const entries = Object.entries(input)
+    .filter(([key, value]) => !hiddenKey.test(key) && ["string", "number", "boolean"].includes(typeof value))
+    .slice(0, 3)
+    .map(([key, value]) => `${key}=${shorten(String(value), 72)}`);
+  return entries.length > 0 ? ` ${entries.join(" · ")}` : "";
+}
+
+export function formatAgentEvent(
+  event: AgentEvent,
+  theme?: TerminalTheme,
+  options: AgentEventDisplayOptions = {},
+): string | null {
   const muted = (text: string): string => theme?.muted(text) ?? text;
   const success = (text: string): string => theme?.success(text) ?? text;
   const danger = (text: string): string => theme?.danger(text) ?? text;
   const accent = (text: string): string => theme?.accent(text) ?? text;
   const bold = (text: string): string => theme?.bold(text) ?? text;
-  if (event.type === "TURN_STARTED") return null;
-  if (event.type === "DECISION" && event.decision.decision === "CALL_TOOL") {
-    return `  ${accent("↳")} ${event.decision.payload.name}`;
+  if (event.type === "TURN_STARTED") {
+    return `\n  ${accent("●")} ${bold(`步骤 ${event.turn}`)} ${muted("正在规划下一步")}`;
+  }
+  if (event.type === "MODEL_FINISHED" && event.degradations.length > 0) {
+    if (!options.showModelDegradations) return null;
+    const unseenDegradations = event.degradations.filter(
+      (item) => !options.seenModelDegradations?.has(item),
+    );
+    if (unseenDegradations.length === 0) return null;
+    for (const item of unseenDegradations) options.seenModelDegradations?.add(item);
+    return `  ${muted("模型降级")} ${unseenDegradations.map((item) => shorten(item, 100)).join("；")}`;
+  }
+  if (event.type === "DECISION") {
+    const details = [
+      `  ${muted("原因")} ${shorten(event.decision.reason, 240)}`,
+      `  ${muted("预期")} ${shorten(event.decision.expectedProgress, 240)}`,
+    ];
+    if (event.repaired) details.push(`  ${muted("提示")} 决策格式已自动修复`);
+    if (event.decision.decision === "CALL_TOOL") {
+      details.push(
+        `  ${accent("↳")} ${event.decision.payload.name}${muted(toolInputSummary(event.decision.payload.input))}`,
+      );
+    }
+    return details.join("\n");
   }
   if (event.type === "TOOL_FINISHED") {
     const marker = event.ok ? success("✓") : danger("×");
-    return `  ${marker} ${event.toolName} ${muted(toolSummary(event.observation))}`;
+    const guidance = toolGuidance(event.observation);
+    return [
+      `  ${marker} ${event.toolName} ${muted(toolSummary(event.observation))}`,
+      ...(guidance ? [`  ${danger("!")} ${muted(guidance)}`] : []),
+    ].join("\n");
   }
   if (event.type === "TOOL_REJECTED") {
     return `  ${danger("×")} ${event.toolName} ${muted(event.reason)}`;
@@ -206,6 +259,58 @@ export function formatAgentEvent(event: AgentEvent, theme?: TerminalTheme): stri
   return null;
 }
 
+function roleName(roleId: RunnableRoleId): string {
+  return {
+    orchestrator: "Orchestrator",
+    explorer: "Explorer",
+    worker: "Worker",
+    verifier: "Verifier",
+  }[roleId];
+}
+
+function indentAgentText(text: string, depth: number): string {
+  const indentation = "│  ".repeat(depth + 1);
+  return text
+    .split("\n")
+    .map((line) => line ? `${indentation}${line}` : line)
+    .join("\n");
+}
+
+function agentObjective(agent: AgentNode): string {
+  return shorten(agent.objective, agent.depth === 0 ? 100 : 140);
+}
+
+export function formatMultiAgentEvent(
+  event: MultiAgentEvent,
+  theme?: TerminalTheme,
+  options: AgentEventDisplayOptions = {},
+): string | null {
+  const muted = (text: string): string => theme?.muted(text) ?? text;
+  const success = (text: string): string => theme?.success(text) ?? text;
+  const danger = (text: string): string => theme?.danger(text) ?? text;
+  const accent = (text: string): string => theme?.accent(text) ?? text;
+  const bold = (text: string): string => theme?.bold(text) ?? text;
+  if (event.type === "AGENT_STARTED") {
+    const branch = event.agent.depth === 0 ? "◆" : "├─";
+    const kind = event.agent.depth === 0 ? "主 Agent" : `子 Agent · 深度 ${event.agent.depth}`;
+    return `\n${"│  ".repeat(event.agent.depth)}${accent(branch)} ${bold(roleName(event.agent.roleId))} ${muted(kind)}\n${"│  ".repeat(event.agent.depth + 1)}${muted(agentObjective(event.agent))}`;
+  }
+  if (event.type === "ROLE_ROUTED") {
+    return `${"│  ".repeat(event.child.depth)}${accent("↳")} 派发给 ${bold(roleName(event.child.roleId))} ${muted(`· ${shorten(event.reason, 120)}`)}`;
+  }
+  if (event.type === "ROUTING_REJECTED") {
+    return `${"│  ".repeat(event.parent.depth + 1)}${danger("×")} 委派被拒绝 ${muted(shorten(event.reason, 180))}`;
+  }
+  if (event.type === "AGENT_EVENT") {
+    const formatted = formatAgentEvent(event.event, theme, options);
+    return formatted ? indentAgentText(formatted, event.agent.depth) : null;
+  }
+  const final = event.outcome.finalEvent;
+  const marker = final.type === "RESULT" ? success("✓") : danger("×");
+  const status = final.type === "RESULT" ? "完成" : final.type === "ASK_USER" ? "等待用户" : "停止";
+  return `${"│  ".repeat(event.agent.depth)}${marker} ${bold(roleName(event.agent.roleId))} ${status} ${muted(shorten(event.outcome.summary, 140))}`;
+}
+
 function historyMessages(entries: readonly ConversationEntry[]): InternalModelMessage[] {
   return entries.slice(-8).flatMap((entry) => [
     { role: "user" as const, content: entry.prompt, toolCalls: [] },
@@ -220,7 +325,8 @@ function taskTitle(prompt: string): string {
 function createConversationTask(
   context: AppContext,
   prompt: string,
-  writeEnabled: boolean,
+  localToolsEnabled: boolean,
+  canRequestWrite: boolean,
 ): string {
   const task = context.tasks.create({
     title: taskTitle(prompt),
@@ -238,9 +344,19 @@ function createConversationTask(
           },
         },
       ],
-      constraints: writeEnabled
-        ? ["只在当前 Git 工作区内操作", "写操作必须获得本轮用户授权"]
-        : ["禁止访问本地文件或执行命令", "禁止修改任何本地内容"],
+      constraints: canRequestWrite
+        ? [
+            "本地文件操作仅限当前工作目录",
+            "允许通过 web.search 检索公开网页并通过 web.fetch 只读提取公开网页正文",
+            "仅在 Orchestrator 确认需要写入后请求本轮用户授权",
+          ]
+        : localToolsEnabled
+          ? [
+              "本地文件操作仅限当前工作目录且只读",
+              "允许通过 web.search 检索公开网页并通过 web.fetch 只读提取公开网页正文",
+              "禁止修改任何本地内容",
+            ]
+          : ["禁止访问本地文件或执行命令", "禁止修改任何本地内容"],
       acceptanceSource: "USER",
     },
   });
@@ -297,41 +413,64 @@ async function runTurn(
   selection: ModelSelection,
   entries: readonly ConversationEntry[],
   prompt: string,
-  roleId: RunnableRoleId,
-  gitEnabled: boolean,
+  allowedTools: readonly string[],
+  eventDisplayOptions: AgentEventDisplayOptions,
+  requestWriteAuthorization: (request: { objective: string }) => Promise<boolean>,
 ): Promise<ConversationEntry> {
-  const taskId = createConversationTask(context, prompt, gitEnabled);
-  const role = context.roles.get(roleId);
-  const roleTools = roleId === "worker" ? [...WRITE_TOOLS] : [...READ_TOOLS];
-  const allowedTools = gitEnabled ? roleTools : [];
-  let finalEvent: AgentEvent | null = null;
+  const localToolsEnabled = allowedTools.length > 0;
+  const taskId = createConversationTask(context, prompt, localToolsEnabled, localToolsEnabled);
+  const taskBudget = context.tasks.get(taskId).completionContract.budgets;
+  let finalEvent: AgentEvent;
   write(
     output,
-    `\n${renderMessage(theme, "info", roleId === "worker" ? "正在执行" : "正在分析")}\n`,
+    `\n${renderMessage(theme, "info", "启动多 Agent 编排")}\n`,
   );
   try {
-    for await (const event of context.reactRuntime.run({
-      taskId,
-      instanceId: randomUUID(),
-      iterationId: randomUUID(),
-      roleId,
-      objective: prompt,
-      workspacePath: context.config.workspacePath,
-      providerId: selection.providerId,
-      model: selection.model,
-      allowedTools,
-      allowedRiskLevels: roleId === "worker" ? ["read", "write"] : ["read"],
-      maxTurns: Math.min(role.runtime.maxTurns, 12),
-      maxToolCalls: Math.min(role.runtime.maxToolCalls, 24),
-      maxModelCalls: 14,
-      messages: historyMessages(entries),
-    })) {
-      if (["RESULT", "ASK_USER", "STOPPED", "DELEGATION_REQUESTED"].includes(event.type)) {
-        finalEvent = event;
-      }
-      const formatted = formatAgentEvent(event, theme);
-      if (formatted) write(output, `${formatted}\n`);
-    }
+    const outcome = await context.multiAgentRuntime.run(
+      {
+        taskId,
+        objective: prompt,
+        workspacePath: context.config.workspacePath,
+        providerId: selection.providerId,
+        model: selection.model,
+        allowedTools,
+        allowWrite: false,
+        requestWriteAuthorization,
+        maxTurns: taskBudget.maxTurnsPerRun,
+        maxModelCalls: taskBudget.maxModelCalls,
+        maxWallTimeMinutes: taskBudget.maxWallTimeMinutes,
+        messages: historyMessages(entries),
+      },
+      (event) => {
+        if (event.type === "AGENT_STARTED") {
+          context.runtime.appendEvent(taskId, "AGENT_STARTED", {
+            instanceId: event.agent.instanceId,
+            parentInstanceId: event.agent.parentInstanceId,
+            roleId: event.agent.roleId,
+            depth: event.agent.depth,
+            objective: event.agent.objective,
+          });
+        } else if (event.type === "ROLE_ROUTED") {
+          context.runtime.appendEvent(taskId, "ROLE_ROUTED", {
+            parentInstanceId: event.parent.instanceId,
+            childInstanceId: event.child.instanceId,
+            roleId: event.child.roleId,
+            reason: event.reason,
+            source: event.source,
+          });
+        } else if (event.type === "AGENT_FINISHED") {
+          context.runtime.appendEvent(taskId, "AGENT_FINISHED", {
+            instanceId: event.agent.instanceId,
+            roleId: event.agent.roleId,
+            finalType: event.outcome.finalEvent.type,
+            summary: event.outcome.summary,
+          });
+        }
+        const formatted = formatMultiAgentEvent(event, theme, eventDisplayOptions);
+        if (formatted) write(output, `${formatted}\n`);
+      },
+    );
+    finalEvent = outcome.finalEvent;
     finishTask(context, taskId, finalEvent);
   } catch (error) {
     context.tasks.transition(taskId, "BLOCKED");
@@ -342,16 +481,17 @@ async function runTurn(
     taskId,
     prompt,
     response: eventResponse(finalEvent),
-    roleId,
+    roleId: "orchestrator",
     createdAt: new Date().toISOString(),
   };
 }
 
 export async function runInteractive(options: InteractiveOptions = {}): Promise<void> {
-  const requestedWorkspace = resolve(options.workspacePath ?? process.cwd());
-  const gitWorkspace = findGitWorkspace(requestedWorkspace);
-  const workspacePath = gitWorkspace ?? requestedWorkspace;
-  const writeEnabled = gitWorkspace !== null;
+  const workspacePath = resolve(options.workspacePath ?? process.cwd());
+  const writeEnabled = true;
+  const allowedTools = findGitWorkspace(workspacePath)
+    ? [...TASK_TOOLS, ...GIT_TOOLS]
+    : [...TASK_TOOLS];
   loadLocalModelEnvironment(options.modelEnvironmentHome);
   const input = options.input ?? process.stdin;
   const output = options.output ?? process.stdout;
@@ -366,6 +506,10 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
     ...(options.databasePath ? { databasePath: options.databasePath } : {}),
     logLevel: options.logLevel ?? "info",
   });
+  const eventDisplayOptions: AgentEventDisplayOptions = {
+    showModelDegradations: config.logLevel === "debug" || config.logLevel === "trace",
+    seenModelDegradations: new Set<string>(),
+  };
   const context = createAppContext(config);
   const interactiveTerminal =
     input === process.stdin &&
@@ -474,23 +618,6 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
         continue;
       }
 
-      const roleId = chooseRole(line);
-      if (roleId === "worker" && !writeEnabled) {
-        write(
-          output,
-          `${renderMessage(theme, "warning", "当前目录不是 Git 仓库，无法写入；请进入 Git 项目或先执行 git init")}\n`,
-        );
-        continue;
-      }
-      if (roleId === "worker") {
-        const answer = (await nextLine(
-          `${renderMessage(theme, "warning", "可能修改文件并运行检查")} ${theme.muted("[y/N]")} `,
-        ))?.toLowerCase();
-        if (!answer || !["y", "yes", "是"].includes(answer)) {
-          write(output, `${renderMessage(theme, "info", "已取消本轮写操作")}\n`);
-          continue;
-        }
-      }
       try {
         const entry = await runTurn(
           context,
@@ -499,8 +626,22 @@ export async function runInteractive(options: InteractiveOptions = {}): Promise<
           current,
           entries,
           line,
-          roleId,
-          writeEnabled,
+          allowedTools,
+          eventDisplayOptions,
+          async ({ objective }) => {
+            write(output, `\n${renderMessage(theme, "info", `Orchestrator 准备派发写入任务：${shorten(objective, 120)}`)}\n`);
+            const answer = (await nextLine(
+              `${renderMessage(theme, "warning", "允许修改文件并运行检查吗？")} ${theme.muted("[y/N]")} `,
+            ))?.toLowerCase();
+            const authorized = Boolean(answer && ["y", "yes", "是"].includes(answer));
+            if (!authorized) {
+              write(
+                output,
+                `${renderMessage(theme, "info", "未授权写入，Orchestrator 将继续只读处理")}\n`,
+              );
+            }
+            return authorized;
+          },
         );
         entries.push(entry);
       } catch (error) {

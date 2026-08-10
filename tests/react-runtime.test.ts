@@ -608,4 +608,89 @@ describe("ReActRuntime", () => {
       toolCalls: 1,
     });
   });
+
+  it("stops safely after repeated identical tool calls without executing them again", async () => {
+    const root = await workspace();
+    await writeFile(join(root, "existing.txt"), "already known", "utf8");
+    const repeatedRead = (callId: string): readonly InternalModelEvent[] => [
+      {
+        type: "TOOL_CALL",
+        callId,
+        name: "fs.read",
+        arguments: JSON.stringify({ path: "existing.txt" }),
+      },
+      done(),
+    ];
+    const provider = new ScriptedProvider([
+      repeatedRead("call-1"),
+      repeatedRead("call-2"),
+      repeatedRead("call-3"),
+    ]);
+    const tools = new ToolRegistry([readFileTool]);
+    const { runtime, checkpoints } = setup(provider, root, tools);
+
+    const events = await collect(
+      runtime,
+      input(root, {
+        allowedTools: ["fs.read"],
+        maxTurns: 5,
+        maxModelCalls: 5,
+      }),
+    );
+
+    expect(events.filter((event) => event.type === "TOOL_FINISHED")).toHaveLength(3);
+    const stoppedEvent = events.find((event) => event.type === "STOPPED");
+    expect(stoppedEvent).toMatchObject({ turn: 3, status: "BLOCKED" });
+    if (!stoppedEvent || stoppedEvent.type !== "STOPPED") throw new Error("missing stop event");
+    expect(stoppedEvent.reason).toContain("相同工具调用");
+    const duplicateObservation = provider.requests[2]?.messages.find(
+      (message) => message.role === "tool" && message.toolCallId === "call-2",
+    );
+    expect(duplicateObservation).toBeDefined();
+    expect(duplicateObservation?.content).toContain("跳过重复工具调用");
+    expect(checkpoints.get("instance-1")).toMatchObject({
+      turn: 3,
+      modelCalls: 3,
+      toolCalls: 1,
+    });
+  });
+
+  it("stops after distinct failed calls make no progress", async () => {
+    const root = await workspace();
+    const failedRead = (callId: string, path: string): readonly InternalModelEvent[] => [
+      {
+        type: "TOOL_CALL",
+        callId,
+        name: "fs.read",
+        arguments: JSON.stringify({ path }),
+      },
+      done(),
+    ];
+    const provider = new ScriptedProvider([
+      failedRead("call-a", "missing-a.txt"),
+      failedRead("call-b", "missing-b.txt"),
+      failedRead("call-c", "missing-c.txt"),
+    ]);
+    const tools = new ToolRegistry([readFileTool]);
+    const { runtime, checkpoints } = setup(provider, root, tools);
+
+    const events = await collect(
+      runtime,
+      input(root, {
+        allowedTools: ["fs.read"],
+        maxTurns: 5,
+        maxModelCalls: 5,
+      }),
+    );
+
+    const stoppedEvent = events.find((event) => event.type === "STOPPED");
+    expect(stoppedEvent).toMatchObject({ turn: 3, status: "BLOCKED" });
+    if (!stoppedEvent || stoppedEvent.type !== "STOPPED") throw new Error("missing stop event");
+    expect(stoppedEvent.reason).toContain("没有产生新证据或有效结果");
+    expect(checkpoints.get("instance-1")).toMatchObject({
+      turn: 3,
+      modelCalls: 3,
+      toolCalls: 3,
+    });
+  });
 });
