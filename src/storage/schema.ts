@@ -148,6 +148,68 @@ export const criteriaResults = sqliteTable("criteria_results", {
   createdAt: text("created_at").notNull(),
 });
 
+export const reactCheckpoints = sqliteTable("react_checkpoints", {
+  instanceId: text("instance_id").primaryKey(),
+  taskId: text("task_id").notNull(),
+  roleId: text("role_id").notNull(),
+  turn: integer("turn").notNull(),
+  modelCalls: integer("model_calls").notNull(),
+  toolCalls: integer("tool_calls").notNull(),
+  messages: text("messages", { mode: "json" })
+    .$type<Record<string, unknown>[]>()
+    .notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const userRequests = sqliteTable("user_requests", {
+  id: text("id").primaryKey(),
+  taskId: text("task_id").notNull(),
+  instanceId: text("instance_id").notNull(),
+  requestType: text("request_type").notNull().default("CLARIFICATION"),
+  question: text("question").notNull(),
+  options: text("options", { mode: "json" }).$type<string[]>().notNull().default([]),
+  defaultSuggestion: text("default_suggestion").notNull().default(""),
+  answer: text("answer"),
+  status: text("status").notNull().default("OPEN"),
+  createdAt: text("created_at").notNull(),
+  answeredAt: text("answered_at"),
+});
+
+export const sideEffects = sqliteTable(
+  "side_effects",
+  {
+    id: text("id").primaryKey(),
+    taskId: text("task_id").notNull(),
+    instanceId: text("instance_id").notNull(),
+    toolName: text("tool_name").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    riskLevel: text("risk_level").notNull(),
+    summary: text("summary").notNull(),
+    executedAt: text("executed_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("side_effects_idempotency_key_idx").on(table.idempotencyKey),
+  ],
+);
+
+export const runCheckpoints = sqliteTable("run_checkpoints", {
+  taskId: text("task_id").primaryKey(),
+  rootInstanceId: text("root_instance_id").notNull(),
+  state: text("state", { mode: "json" })
+    .$type<Record<string, unknown>>()
+    .notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const runSessions = sqliteTable("run_sessions", {
+  id: text("id").primaryKey(),
+  taskId: text("task_id").notNull(),
+  rootInstanceId: text("root_instance_id").notNull(),
+  startedAt: text("started_at").notNull(),
+  endedAt: text("ended_at"),
+  endReason: text("end_reason"),
+});
+
 export type TaskRow = typeof tasks.$inferSelect;
 export type NewTaskRow = typeof tasks.$inferInsert;
 export type TaskEventRow = typeof taskEvents.$inferSelect;
@@ -159,3 +221,8 @@ export type AgentInstanceRow = typeof agentInstances.$inferSelect;
 export type RoutingDecisionRow = typeof routingDecisions.$inferSelect;
 export type DispatchAuditRow = typeof dispatchAudits.$inferSelect;
 export type CriteriaResultRow = typeof criteriaResults.$inferSelect;
+export type ReactCheckpointRow = typeof reactCheckpoints.$inferSelect;
+export type UserRequestRow = typeof userRequests.$inferSelect;
+export type SideEffectRow = typeof sideEffects.$inferSelect;
+export type RunCheckpointRow = typeof runCheckpoints.$inferSelect;
+export type RunSessionRow = typeof runSessions.$inferSelect;
