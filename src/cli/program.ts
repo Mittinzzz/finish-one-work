@@ -183,6 +183,145 @@ export function createProgram(): Command {
     );
 
   task
+    .command("agent-run")
+    .description("用 M3 多 Agent 递归派发执行任务，完成后按 Completion Contract 验收")
+    .argument("<task-id>", "任务 ID")
+    .requiredOption("--provider <id>", "openai | anthropic | gemini | openai-compatible")
+    .requiredOption("--model <model>", "模型名称")
+    .option("--workspace <path>", "工作目录", process.cwd())
+    .option("--allow-write", "允许本地写风险工具", false)
+    .option("--allow-tool <name...>", "授予任务的最小工具集合", [])
+    .option("--max-turns <count>", "最大 ReAct Turns", "30")
+    .option("--max-model-calls <count>", "最大模型调用数", "50")
+    .option("--max-wall-time-minutes <count>", "最大运行分钟数", "45")
+    .action(
+      (
+        taskId: string,
+        options: {
+          provider: string;
+          model: string;
+          workspace: string;
+          allowWrite: boolean;
+          allowTool: string[];
+          maxTurns: string;
+          maxModelCalls: string;
+          maxWallTimeMinutes: string;
+        },
+        command: Command,
+      ) => {
+        const workspacePath = resolve(options.workspace);
+        return withContext(command, workspacePath, async (context) => {
+          let task = context.tasks.get(taskId);
+          if (["COMPLETED", "FAILED", "CANCELLED"].includes(task.status)) {
+            throw new FinishError(
+              `Task 状态为 ${task.status}，不能再次运行`,
+              "INVALID_TASK_STATUS",
+            );
+          }
+          if (task.status === "DRAFT") {
+            task = context.tasks.transition(task.id, "READY");
+          }
+          if (["READY", "BLOCKED", "VERIFYING"].includes(task.status)) {
+            task = context.tasks.transition(task.id, "RUNNING");
+          }
+          const defaultTools = [
+            "fs.list",
+            "fs.read",
+            "fs.search",
+            "fs.edit",
+            "shell.run",
+            "shell.test",
+            "shell.readonly",
+            "git.status",
+            "git.diff",
+            "web.search",
+            "web.fetch",
+          ];
+          const allowedTools = options.allowTool.length > 0
+            ? options.allowTool
+            : defaultTools;
+          for (const toolName of allowedTools) {
+            context.tools.get(toolName);
+          }
+          const maxTurns = Number.parseInt(options.maxTurns, 10);
+          const maxModelCalls = Number.parseInt(options.maxModelCalls, 10);
+          const maxWallTimeMinutes = Number.parseInt(options.maxWallTimeMinutes, 10);
+          if (
+            !Number.isInteger(maxTurns) ||
+            maxTurns <= 0 ||
+            !Number.isInteger(maxModelCalls) ||
+            maxModelCalls <= 0 ||
+            !Number.isInteger(maxWallTimeMinutes) ||
+            maxWallTimeMinutes <= 0
+          ) {
+            throw new FinishError(
+              "--max-turns、--max-model-calls 和 --max-wall-time-minutes 必须是正整数",
+              "INVALID_RUN_INPUT",
+            );
+          }
+          const outcome = await context.multiAgentRuntime.run({
+            taskId: task.id,
+            objective: task.objective,
+            workspacePath: task.workspacePath,
+            providerId: ModelProviderIdSchema.parse(options.provider),
+            model: options.model,
+            allowedTools,
+            allowWrite: options.allowWrite,
+            maxTurns,
+            maxModelCalls,
+            maxWallTimeMinutes,
+            completionContract: task.completionContract,
+            verifyCriteria: (contract) =>
+              context.verifier.verify(
+                { ...task, completionContract: contract },
+                "agent-run",
+              ),
+          });
+          const criteria = context.dispatch.latestCriteriaResults(task.id);
+          const allPassed =
+            outcome.completion?.passed === true ||
+            (criteria.length > 0 &&
+              criteria.every((item) => item.status === "PASSED"));
+          if (allPassed) {
+            task = context.tasks.transition(task.id, "VERIFYING");
+            task = context.tasks.transition(task.id, "COMPLETED");
+          } else if (outcome.finalEvent.type === "ASK_USER") {
+            task = context.tasks.transition(task.id, "WAITING_USER");
+          } else if (outcome.finalEvent.type === "STOPPED") {
+            task = context.tasks.transition(
+              task.id,
+              outcome.finalEvent.status === "FAILED" ? "FAILED" : "BLOCKED",
+            );
+          } else {
+            task = context.tasks.transition(task.id, "WAITING_USER");
+          }
+          printJson({
+            task: { id: task.id, status: task.status },
+            outcome: {
+              roleId: outcome.agent.roleId,
+              finalType: outcome.finalEvent.type,
+              summary: outcome.summary,
+            },
+            completion: outcome.completion ?? null,
+            criteriaResults: criteria,
+            instances: context.dispatch.listTaskInstances(task.id).map((instance) => ({
+              id: instance.id,
+              roleId: instance.roleId,
+              parentInstanceId: instance.parentInstanceId,
+              depth: instance.depth,
+              status: instance.status,
+              objective: instance.objective,
+              budgetReserved: instance.budgetReserved,
+              budgetUsed: instance.budgetUsed,
+            })),
+            budgetUsage: context.dispatch.taskUsage(task.id),
+            audits: context.dispatch.listAudits(task.id),
+          });
+        });
+      },
+    );
+
+  task
     .command("list")
     .description("列出当前数据库中的任务")
     .option("--workspace <path>", "工作目录", process.cwd())
@@ -198,6 +337,22 @@ export function createProgram(): Command {
     .action((taskId: string, options: { workspace: string }, command: Command) =>
       withContext(command, resolve(options.workspace), (context) =>
         printJson(context.tasks.get(taskId)),
+      ),
+    );
+
+  task
+    .command("instances")
+    .description("查询 Task 的持久化 Agent Instance 与预算账目")
+    .argument("<task-id>", "任务 ID")
+    .option("--workspace <path>", "工作目录", process.cwd())
+    .action((taskId: string, options: { workspace: string }, command: Command) =>
+      withContext(command, resolve(options.workspace), (context) =>
+        printJson({
+          instances: context.dispatch.listTaskInstances(taskId),
+          criteriaResults: context.dispatch.latestCriteriaResults(taskId),
+          audits: context.dispatch.listAudits(taskId),
+          budgetUsage: context.dispatch.taskUsage(taskId),
+        }),
       ),
     );
 
