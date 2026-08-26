@@ -78,6 +78,8 @@ export const ReActRunInputSchema = z.object({
   maxToolCalls: z.number().int().nonnegative(),
   maxModelCalls: z.number().int().positive(),
   messages: z.array(InternalModelMessageSchema).default([]),
+  mode: z.enum(["standard", "recovery"]).optional(),
+  shouldAbort: z.custom<() => boolean>().optional(),
 });
 
 export const ReActCheckpointSchema = z.object({

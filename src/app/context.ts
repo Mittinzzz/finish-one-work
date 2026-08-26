@@ -1,5 +1,6 @@
 import { RoleRegistry } from "../agent/roles/registry.js";
 import type { AppConfig } from "../config/config.js";
+import { DispatchService } from "../core/dispatch/dispatch-service.js";
 import { DeterministicOrchestrator } from "../core/orchestrator/deterministic-orchestrator.js";
 import { TaskService } from "../core/task/task-service.js";
 import { CommandVerifier } from "../core/verifier/command-verifier.js";
@@ -14,6 +15,7 @@ import { MultiAgentRuntime } from "../runtime/react/multi-agent-runtime.js";
 import { ReActRuntime } from "../runtime/react/react-runtime.js";
 import { createLogger } from "../shared/logger.js";
 import { openDatabase, type DatabaseHandle } from "../storage/database.js";
+import { DispatchRepository } from "../storage/dispatch-repository.js";
 import { RuntimeRepository } from "../storage/runtime-repository.js";
 import { TaskRepository } from "../storage/task-repository.js";
 import { editFileTool } from "../tools/filesystem/edit-file-tool.js";
@@ -40,6 +42,7 @@ export interface AppContext {
   modelInvoker: ModelInvoker;
   reactRuntime: ReActRuntime;
   multiAgentRuntime: MultiAgentRuntime;
+  dispatch: DispatchService;
   verifier: CommandVerifier;
   orchestrator: DeterministicOrchestrator;
   logger: ReturnType<typeof createLogger>;
@@ -78,6 +81,8 @@ export function createAppContext(config: AppConfig): AppContext {
     checkpoints,
     new FileArtifactStore(config.dataDirectory),
   );
+  const dispatchRepository = new DispatchRepository(database.db);
+  const dispatch = new DispatchService(dispatchRepository, roles, tools);
   return {
     config,
     database,
@@ -88,7 +93,8 @@ export function createAppContext(config: AppConfig): AppContext {
     providers,
     modelInvoker,
     reactRuntime,
-    multiAgentRuntime: new MultiAgentRuntime(reactRuntime, roles, tools),
+    multiAgentRuntime: new MultiAgentRuntime(reactRuntime, roles, tools, dispatch),
+    dispatch,
     verifier,
     orchestrator: new DeterministicOrchestrator(
       tasks,

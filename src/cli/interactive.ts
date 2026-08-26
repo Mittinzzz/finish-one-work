@@ -301,6 +301,9 @@ export function formatMultiAgentEvent(
   if (event.type === "ROUTING_REJECTED") {
     return `${"│  ".repeat(event.parent.depth + 1)}${danger("×")} 委派被拒绝 ${muted(shorten(event.reason, 180))}`;
   }
+  if (event.type === "RECOVERY_ENTERED") {
+    return `${"│  ".repeat(event.agent.depth)}${accent("↻")} 进入恢复模式 ${muted(shorten(event.reason, 140))}`;
+  }
   if (event.type === "AGENT_EVENT") {
     const formatted = formatAgentEvent(event.event, theme, options);
     return formatted ? indentAgentText(formatted, event.agent.depth) : null;
