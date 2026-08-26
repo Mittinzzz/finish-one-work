@@ -49,6 +49,11 @@ function fingerprint(...values: unknown[]): string {
   return hash.digest("hex");
 }
 
+/** 工具调用幂等键：同一工具名 + 规范化输入得到稳定指纹，副作用账本与 LoopGuard 共用。 */
+export function toolCallFingerprint(toolName: string, input: unknown): string {
+  return fingerprint(toolName, input);
+}
+
 function hasConcreteSideEffect(sideEffects: readonly string[]): boolean {
   return sideEffects.some((sideEffect) => !sideEffect.endsWith(":unknown"));
 }
@@ -68,13 +73,27 @@ export class ReActLoopGuard {
   readonly #options: ReActLoopGuardOptions;
   readonly #seenCalls = new Set<string>();
   readonly #seenReadObservations = new Set<string>();
+  readonly #resumedEffectKeys = new Set<string>();
   #duplicateStreak = 0;
   #noProgressStreak = 0;
   #noProgressWarningSent = false;
 
-  public constructor(options: Partial<ReActLoopGuardOptions> = {}) {
+  public constructor(
+    options: Partial<ReActLoopGuardOptions> = {},
+    resumedEffectKeys: readonly string[] = [],
+  ) {
     this.#options = { ...DEFAULT_OPTIONS, ...options };
     assertOptions(this.#options);
+    for (const key of resumedEffectKeys) {
+      this.#resumedEffectKeys.add(key);
+    }
+  }
+
+  /** 恢复运行时预置上一进程已执行的高风险副作用键。 */
+  public seedResumedEffectKeys(keys: readonly string[]): void {
+    for (const key of keys) {
+      this.#resumedEffectKeys.add(key);
+    }
   }
 
   public beforeToolCall(
@@ -83,6 +102,22 @@ export class ReActLoopGuard {
     riskLevel: ToolRiskLevel,
   ): BeforeToolCallResult {
     const callFingerprint = fingerprint(toolName, input);
+    if (this.#resumedEffectKeys.has(callFingerprint)) {
+      this.#duplicateStreak += 1;
+      const stopReason = this.#duplicateStreak >= this.#options.duplicateStopThreshold
+        ? `连续 ${this.#duplicateStreak} 次请求已执行过的相同工具调用，未产生新进展`
+        : null;
+      return {
+        fingerprint: callFingerprint,
+        toolName,
+        riskLevel,
+        skip: true,
+        warning: stopReason
+          ? null
+          : `恢复运行：${toolName} 的该副作用在上一进程中已执行并记录在案，本次跳过以避免重复副作用。请使用已有结果或选择不同的动作。`,
+        stopReason,
+      };
+    }
     if (!this.#seenCalls.has(callFingerprint)) {
       this.#duplicateStreak = 0;
       return {

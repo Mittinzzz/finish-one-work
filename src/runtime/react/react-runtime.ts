@@ -16,6 +16,7 @@ import {
 } from "./decision-engine.js";
 import { modelTools } from "./tool-schema.js";
 import { ReActLoopGuard } from "./loop-guard.js";
+import type { SideEffectLedger } from "./side-effect-ledger.js";
 import {
   AgentEventSchema,
   ReActCheckpointSchema,
@@ -93,6 +94,7 @@ export class ReActRuntime {
     private readonly permissions: ToolPermissionPolicy,
     private readonly checkpoints: ReActCheckpointStore,
     private readonly artifacts: ArtifactStore,
+    private readonly sideEffects: SideEffectLedger | null = null,
   ) {}
 
   public checkpoint(instanceId: string): ReActCheckpoint | null {
@@ -142,7 +144,7 @@ export class ReActRuntime {
     ];
     let modelCalls = 0;
     let toolCalls = 0;
-    const loopGuard = new ReActLoopGuard();
+    const loopGuard = new ReActLoopGuard({}, input.executedEffectKeys ?? []);
 
     for (let turn = 1; turn <= input.maxTurns; turn += 1) {
       if (input.shouldAbort?.()) {
@@ -255,6 +257,18 @@ export class ReActRuntime {
                 evidence: toolResult.evidence,
                 sideEffects: toolResult.sideEffects,
               };
+              if (this.sideEffects && toolResult.ok) {
+                this.sideEffects.record({
+                  taskId: input.taskId,
+                  instanceId: input.instanceId,
+                  toolName,
+                  toolInput: parsedInput.success
+                    ? parsedInput.data
+                    : result.decision.payload.input,
+                  riskLevel: tool.riskLevel,
+                  summary: toolResult.summary,
+                });
+              }
             } catch (error) {
               toolObservation = {
                 ok: false,

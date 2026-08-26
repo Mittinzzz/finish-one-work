@@ -1,4 +1,5 @@
 import type { AgentInstance } from "./types.js";
+import { isTerminalInstanceStatus } from "./instance-lifecycle.js";
 import {
   BudgetUsageDeltaSchema,
   type BudgetReservation,
@@ -205,16 +206,27 @@ export class BudgetLedger {
     };
   }
 
+  /**
+   * 从持久化实例行重建账本（崩溃/等待用户后恢复）。
+   * 只 attach 非终态子实例：终态子实例在 settle 时已把未用预留返还父级
+   * （reserved 已削减、父子关系已解除），取消实例的占用也应释放；
+   * 若重新 attach 会把已计入父 used 的额度再扣一次，破坏守恒。
+   */
   public static fromInstances(instances: readonly AgentInstance[]): BudgetLedger {
     const ledger = new BudgetLedger();
+    const terminal = new Set<string>();
     for (const instance of instances) {
       ledger.#entries.set(instance.id, {
         reserved: { ...instance.budgetReserved },
         used: { ...instance.budgetUsed },
       });
-      if (instance.parentInstanceId) {
-        ledger.attachChild(instance.parentInstanceId, instance.id);
-      }
+      if (!isTerminalInstanceStatus(instance.status)) continue;
+      terminal.add(instance.id);
+    }
+    for (const instance of instances) {
+      if (!instance.parentInstanceId) continue;
+      if (terminal.has(instance.id)) continue;
+      ledger.attachChild(instance.parentInstanceId, instance.id);
     }
     return ledger;
   }

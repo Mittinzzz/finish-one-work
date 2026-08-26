@@ -53,7 +53,7 @@ export class DispatchRejectedError extends Error {
  * 预算预留/结算与取消传播都经由此服务，禁止任何旁路实例化。
  */
 export class DispatchService {
-  readonly #ledger: BudgetLedger;
+  #ledger: BudgetLedger;
   readonly #taskMaxDepth: number;
   readonly #taskMaxConcurrentInstances: number;
   readonly #routingDecisionTtlMs: number;
@@ -461,11 +461,36 @@ export class DispatchService {
   }
 
   public rootInstance(taskId: string): AgentInstance | null {
-    return (
-      this.repo
-        .listTaskInstances(taskId)
-        .find((item) => item.parentInstanceId === null) ?? null
-    );
+    const roots = this.repo
+      .listTaskInstances(taskId)
+      .filter((item) => item.parentInstanceId === null);
+    // BLOCKED 重试会创建新 root；恢复与查询始终指向最新的根实例。
+    return roots.at(-1) ?? null;
+  }
+
+  /**
+   * 恢复 Task：从数据库实例行重建预算账本（M4）。
+   * 上一进程的内存账本丢失后，root/used、活动子实例占用都能从持久化行恢复。
+   */
+  public restoreTask(taskId: string): AgentInstance | null {
+    const instances = this.repo.listTaskInstances(taskId);
+    const root = instances.find((item) => item.parentInstanceId === null) ?? null;
+    if (!root) return null;
+    this.#ledger = BudgetLedger.fromInstances(instances);
+    this.repo.insertAudit({
+      taskId,
+      parentInstanceId: null,
+      decision: "LEDGER_RESTORED",
+      code: "OK",
+      reason: `预算账本已从 ${instances.length} 个持久化实例重建`,
+      objective: "",
+    });
+    return root;
+  }
+
+  /** 用户是否已将 Task 置为 PAUSED（跨进程通过数据库感知）。 */
+  public taskPauseRequested(taskId: string): boolean {
+    return this.repo.taskStatus(taskId) === "PAUSED";
   }
 
   public rootInstanceId(taskId: string): string {

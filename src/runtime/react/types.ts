@@ -80,6 +80,7 @@ export const ReActRunInputSchema = z.object({
   messages: z.array(InternalModelMessageSchema).default([]),
   mode: z.enum(["standard", "recovery"]).optional(),
   shouldAbort: z.custom<() => boolean>().optional(),
+  executedEffectKeys: z.array(z.string().min(1)).optional(),
 });
 
 export const ReActCheckpointSchema = z.object({
