@@ -4,6 +4,7 @@ import { Command } from "commander";
 import { RunnableRoleIdSchema } from "../agent/roles/types.js";
 import { createAppContext } from "../app/context.js";
 import { loadConfig } from "../config/config.js";
+import type { MultiAgentRuntime } from "../runtime/react/multi-agent-runtime.js";
 import { ModelProviderIdSchema } from "../runtime/model/types.js";
 import { FinishError } from "../shared/errors.js";
 import { runInteractive } from "./interactive.js";
@@ -36,6 +37,33 @@ async function withContext<T>(
 
 function printJson(value: unknown): void {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** 按 Run outcome 收尾 Task 状态（agent-run 与 resume 共用）。 */
+function finalizeTaskFromOutcome(
+  context: ReturnType<typeof createAppContext>,
+  taskId: string,
+  outcome: Awaited<ReturnType<MultiAgentRuntime["run"]>>,
+): string {
+  let status = context.tasks.get(taskId).status;
+  const criteria = context.dispatch.latestCriteriaResults(taskId);
+  const allPassed =
+    outcome.completion?.passed === true ||
+    (criteria.length > 0 && criteria.every((item) => item.status === "PASSED"));
+  if (allPassed) {
+    if (status !== "VERIFYING") {
+      context.tasks.transition(taskId, "VERIFYING");
+    }
+    status = context.tasks.transition(taskId, "COMPLETED").status;
+  } else if (outcome.finalEvent.type === "ASK_USER") {
+    status = context.tasks.transition(taskId, "WAITING_USER").status;
+  } else if (outcome.finalEvent.type === "STOPPED") {
+    const target = outcome.finalEvent.status === "FAILED" ? "FAILED" : "BLOCKED";
+    status = context.tasks.transition(taskId, target).status;
+  } else {
+    status = context.tasks.transition(taskId, "WAITING_USER").status;
+  }
+  return status;
 }
 
 export function createProgram(): Command {
@@ -224,6 +252,15 @@ export function createProgram(): Command {
           if (["READY", "BLOCKED", "VERIFYING"].includes(task.status)) {
             task = context.tasks.transition(task.id, "RUNNING");
           }
+          const existingRoot = context.dispatch.rootInstance(task.id);
+          const resumable =
+            existingRoot !== null &&
+            ["CREATED", "RUNNING", "WAITING_CHILD", "WAITING_USER"].includes(
+              existingRoot.status,
+            );
+          if (["WAITING_USER", "PAUSED", "BLOCKED"].includes(task.status)) {
+            task = context.tasks.transition(task.id, "RUNNING");
+          }
           const defaultTools = [
             "fs.list",
             "fs.read",
@@ -259,51 +296,54 @@ export function createProgram(): Command {
               "INVALID_RUN_INPUT",
             );
           }
-          const outcome = await context.multiAgentRuntime.run({
-            taskId: task.id,
-            objective: task.objective,
-            workspacePath: task.workspacePath,
-            providerId: ModelProviderIdSchema.parse(options.provider),
-            model: options.model,
-            allowedTools,
-            allowWrite: options.allowWrite,
-            maxTurns,
-            maxModelCalls,
-            maxWallTimeMinutes,
-            completionContract: task.completionContract,
-            verifyCriteria: (contract) =>
-              context.verifier.verify(
-                { ...task, completionContract: contract },
-                "agent-run",
-              ),
-          });
-          const criteria = context.dispatch.latestCriteriaResults(task.id);
-          const allPassed =
-            outcome.completion?.passed === true ||
-            (criteria.length > 0 &&
-              criteria.every((item) => item.status === "PASSED"));
-          if (allPassed) {
-            task = context.tasks.transition(task.id, "VERIFYING");
-            task = context.tasks.transition(task.id, "COMPLETED");
-          } else if (outcome.finalEvent.type === "ASK_USER") {
-            task = context.tasks.transition(task.id, "WAITING_USER");
-          } else if (outcome.finalEvent.type === "STOPPED") {
-            task = context.tasks.transition(
-              task.id,
-              outcome.finalEvent.status === "FAILED" ? "FAILED" : "BLOCKED",
-            );
-          } else {
-            task = context.tasks.transition(task.id, "WAITING_USER");
-          }
+          const outcome = resumable
+            ? await context.multiAgentRuntime.resume({
+                taskId: task.id,
+                objective: task.objective,
+                workspacePath: task.workspacePath,
+                providerId: ModelProviderIdSchema.parse(options.provider),
+                model: options.model,
+                allowedTools,
+                allowWrite: options.allowWrite,
+                maxTurns,
+                maxModelCalls,
+                maxWallTimeMinutes,
+                completionContract: task.completionContract,
+                verifyCriteria: (contract) =>
+                  context.verifier.verify(
+                    { ...task, completionContract: contract },
+                    "agent-run",
+                  ),
+              })
+            : await context.multiAgentRuntime.run({
+                taskId: task.id,
+                objective: task.objective,
+                workspacePath: task.workspacePath,
+                providerId: ModelProviderIdSchema.parse(options.provider),
+                model: options.model,
+                allowedTools,
+                allowWrite: options.allowWrite,
+                maxTurns,
+                maxModelCalls,
+                maxWallTimeMinutes,
+                completionContract: task.completionContract,
+                verifyCriteria: (contract) =>
+                  context.verifier.verify(
+                    { ...task, completionContract: contract },
+                    "agent-run",
+                  ),
+              });
+          const finalStatus = finalizeTaskFromOutcome(context, task.id, outcome);
           printJson({
-            task: { id: task.id, status: task.status },
+            task: { id: task.id, status: finalStatus },
+            resumed: resumable,
             outcome: {
               roleId: outcome.agent.roleId,
               finalType: outcome.finalEvent.type,
               summary: outcome.summary,
             },
             completion: outcome.completion ?? null,
-            criteriaResults: criteria,
+            criteriaResults: context.dispatch.latestCriteriaResults(task.id),
             instances: context.dispatch.listTaskInstances(task.id).map((instance) => ({
               id: instance.id,
               roleId: instance.roleId,
@@ -338,6 +378,216 @@ export function createProgram(): Command {
       withContext(command, resolve(options.workspace), (context) =>
         printJson(context.tasks.get(taskId)),
       ),
+    );
+
+  task
+    .command("pause")
+    .description("请求暂停运行中的任务：运行循环在下一轮安全停止并保存 Checkpoint")
+    .argument("<task-id>", "任务 ID")
+    .option("--workspace <path>", "工作目录", process.cwd())
+    .action((taskId: string, options: { workspace: string }, command: Command) =>
+      withContext(command, resolve(options.workspace), (context) => {
+        const task = context.tasks.get(taskId);
+        if (["COMPLETED", "FAILED", "CANCELLED"].includes(task.status)) {
+          throw new FinishError(
+            `Task 状态为 ${task.status}，无需暂停`,
+            "INVALID_TASK_STATUS",
+          );
+        }
+        const paused = context.tasks.transition(taskId, "PAUSED");
+        printJson({
+          task: { id: paused.id, status: paused.status },
+          hint: "运行中的进程将在下一轮检测到 PAUSED 并安全停止；用 task resume 继续。",
+        });
+      }),
+    );
+
+  task
+    .command("cancel")
+    .description("取消任务：级联取消全部活动 Agent 实例，不再执行新的模型或工具调用")
+    .argument("<task-id>", "任务 ID")
+    .option("--workspace <path>", "工作目录", process.cwd())
+    .action((taskId: string, options: { workspace: string }, command: Command) =>
+      withContext(command, resolve(options.workspace), (context) => {
+        const task = context.tasks.get(taskId);
+        if (["COMPLETED", "FAILED", "CANCELLED"].includes(task.status)) {
+          throw new FinishError(
+            `Task 状态为 ${task.status}，不能取消`,
+            "INVALID_TASK_STATUS",
+          );
+        }
+        const cancelled = context.tasks.transition(taskId, "CANCELLED");
+        const instances = context.dispatch.cancelTask(taskId);
+        printJson({
+          task: { id: cancelled.id, status: cancelled.status },
+          cancelledInstances: instances.length,
+          hint: "运行中的进程将在下一轮检测到取消并停止，不会执行新工具。",
+        });
+      }),
+    );
+
+  task
+    .command("requests")
+    .description("查询任务的用户请求队列、Run 会话与副作用账本")
+    .argument("<task-id>", "任务 ID")
+    .option("--workspace <path>", "工作目录", process.cwd())
+    .action((taskId: string, options: { workspace: string }, command: Command) =>
+      withContext(command, resolve(options.workspace), (context) => {
+        context.tasks.get(taskId);
+        printJson({
+          userRequests: context.resume.listUserRequests(taskId),
+          runSessions: context.resume.listRunSessions(taskId),
+          sideEffects: context.sideEffects.listTaskEffects(taskId),
+        });
+      }),
+    );
+
+  task
+    .command("answer")
+    .description("回答等待用户的问题（OPEN 用户请求），随后可用 task resume 继续运行")
+    .argument("<task-id>", "任务 ID")
+    .requiredOption("--answer <text>", "回答内容")
+    .option("--workspace <path>", "工作目录", process.cwd())
+    .action(
+      (taskId: string, options: { answer: string; workspace: string }, command: Command) =>
+        withContext(command, resolve(options.workspace), (context) => {
+          context.tasks.get(taskId);
+          const request = context.resume.latestOpenUserRequest(taskId);
+          if (!request) {
+            throw new FinishError(
+              `Task ${taskId} 没有 OPEN 状态的用户请求`,
+              "NO_OPEN_USER_REQUEST",
+            );
+          }
+          const answered = context.resume.answerUserRequest(request.id, options.answer);
+          printJson({
+            requestId: answered.id,
+            question: answered.question,
+            answer: answered.answer,
+            status: answered.status,
+            hint: "用 task resume 恢复运行，回答将注入 Agent 上下文。",
+          });
+        }),
+    );
+
+  task
+    .command("resume")
+    .description("从 Checkpoint 恢复等待用户/暂停/中断的任务，可携带用户回答")
+    .argument("<task-id>", "任务 ID")
+    .requiredOption("--provider <id>", "openai | anthropic | gemini | openai-compatible")
+    .requiredOption("--model <model>", "模型名称")
+    .option("--workspace <path>", "工作目录", process.cwd())
+    .option("--answer <text>", "顺带回答 OPEN 用户请求")
+    .option("--allow-write", "允许本地写风险工具", false)
+    .option("--allow-tool <name...>", "授予任务的最小工具集合", [])
+    .option("--max-turns <count>", "最大 ReAct Turns", "30")
+    .option("--max-model-calls <count>", "最大模型调用数", "50")
+    .option("--max-wall-time-minutes <count>", "最大运行分钟数", "45")
+    .action(
+      (
+        taskId: string,
+        options: {
+          provider: string;
+          model: string;
+          workspace: string;
+          answer?: string;
+          allowWrite: boolean;
+          allowTool: string[];
+          maxTurns: string;
+          maxModelCalls: string;
+          maxWallTimeMinutes: string;
+        },
+        command: Command,
+      ) => {
+        const workspacePath = resolve(options.workspace);
+        return withContext(command, workspacePath, async (context) => {
+          let task = context.tasks.get(taskId);
+          if (["COMPLETED", "FAILED", "CANCELLED"].includes(task.status)) {
+            throw new FinishError(
+              `Task 状态为 ${task.status}，无需恢复`,
+              "INVALID_TASK_STATUS",
+            );
+          }
+          const root = context.dispatch.rootInstance(taskId);
+          if (!root) {
+            throw new FinishError(
+              `Task ${taskId} 没有根实例，无法恢复；请先运行 task agent-run`,
+              "RESUME_NO_ROOT_INSTANCE",
+            );
+          }
+          if (["WAITING_USER", "PAUSED", "BLOCKED"].includes(task.status)) {
+            task = context.tasks.transition(task.id, "RUNNING");
+          }
+          const defaultTools = [
+            "fs.list",
+            "fs.read",
+            "fs.search",
+            "fs.edit",
+            "shell.run",
+            "shell.test",
+            "shell.readonly",
+            "git.status",
+            "git.diff",
+            "web.search",
+            "web.fetch",
+          ];
+          const allowedTools = options.allowTool.length > 0
+            ? options.allowTool
+            : defaultTools;
+          const maxTurns = Number.parseInt(options.maxTurns, 10);
+          const maxModelCalls = Number.parseInt(options.maxModelCalls, 10);
+          const maxWallTimeMinutes = Number.parseInt(options.maxWallTimeMinutes, 10);
+          if (
+            !Number.isInteger(maxTurns) ||
+            maxTurns <= 0 ||
+            !Number.isInteger(maxModelCalls) ||
+            maxModelCalls <= 0 ||
+            !Number.isInteger(maxWallTimeMinutes) ||
+            maxWallTimeMinutes <= 0
+          ) {
+            throw new FinishError(
+              "--max-turns、--max-model-calls 和 --max-wall-time-minutes 必须是正整数",
+              "INVALID_RUN_INPUT",
+            );
+          }
+          const openRequest = context.resume.latestOpenUserRequest(taskId);
+          const userAnswer =
+            options.answer ?? (openRequest && openRequest.answer ? openRequest.answer : undefined);
+          const outcome = await context.multiAgentRuntime.resume({
+            taskId: task.id,
+            objective: task.objective,
+            workspacePath: task.workspacePath,
+            providerId: ModelProviderIdSchema.parse(options.provider),
+            model: options.model,
+            allowedTools,
+            allowWrite: options.allowWrite,
+            maxTurns,
+            maxModelCalls,
+            maxWallTimeMinutes,
+            completionContract: task.completionContract,
+            verifyCriteria: (contract) =>
+              context.verifier.verify(
+                { ...task, completionContract: contract },
+                "agent-run",
+              ),
+            ...(userAnswer !== undefined ? { userAnswer } : {}),
+          });
+          const finalStatus = finalizeTaskFromOutcome(context, task.id, outcome);
+          printJson({
+            task: { id: task.id, status: finalStatus },
+            outcome: {
+              roleId: outcome.agent.roleId,
+              finalType: outcome.finalEvent.type,
+              summary: outcome.summary,
+            },
+            completion: outcome.completion ?? null,
+            criteriaResults: context.dispatch.latestCriteriaResults(task.id),
+            userRequests: context.resume.listUserRequests(task.id),
+            budgetUsage: context.dispatch.taskUsage(task.id),
+            audits: context.dispatch.listAudits(task.id).slice(-10),
+          });
+        });
+      },
     );
 
   task

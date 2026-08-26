@@ -9,13 +9,15 @@ import { ModelInvoker } from "../runtime/model/model-invoker.js";
 import { createDefaultModelProviders } from "../runtime/model/create-providers.js";
 import type { ModelProviderRegistry } from "../runtime/model/provider-registry.js";
 import { FileArtifactStore } from "../runtime/react/artifact-store.js";
-import { InMemoryReActCheckpointStore } from "../runtime/react/checkpoint-store.js";
+import { SqliteReActCheckpointStore } from "../runtime/react/sqlite-checkpoint-store.js";
 import { StructuredDecisionEngine } from "../runtime/react/decision-engine.js";
 import { MultiAgentRuntime } from "../runtime/react/multi-agent-runtime.js";
 import { ReActRuntime } from "../runtime/react/react-runtime.js";
+import { SideEffectLedger } from "../runtime/react/side-effect-ledger.js";
 import { createLogger } from "../shared/logger.js";
 import { openDatabase, type DatabaseHandle } from "../storage/database.js";
 import { DispatchRepository } from "../storage/dispatch-repository.js";
+import { ResumeRepository } from "../storage/resume-repository.js";
 import { RuntimeRepository } from "../storage/runtime-repository.js";
 import { TaskRepository } from "../storage/task-repository.js";
 import { editFileTool } from "../tools/filesystem/edit-file-tool.js";
@@ -36,6 +38,8 @@ export interface AppContext {
   database: DatabaseHandle;
   tasks: TaskService;
   runtime: RuntimeRepository;
+  resume: ResumeRepository;
+  sideEffects: SideEffectLedger;
   roles: RoleRegistry;
   tools: ToolRegistry;
   providers: ModelProviderRegistry;
@@ -72,7 +76,9 @@ export function createAppContext(config: AppConfig): AppContext {
   const modelInvoker = new ModelInvoker(providers);
   const verifier = new CommandVerifier(tools);
   const permissions = new ToolPermissionPolicy(roles, tools);
-  const checkpoints = new InMemoryReActCheckpointStore();
+  const resume = new ResumeRepository(database.db);
+  const sideEffects = new SideEffectLedger(resume);
+  const checkpoints = new SqliteReActCheckpointStore(resume);
   const reactRuntime = new ReActRuntime(
     new StructuredDecisionEngine(modelInvoker),
     tools,
@@ -80,6 +86,7 @@ export function createAppContext(config: AppConfig): AppContext {
     permissions,
     checkpoints,
     new FileArtifactStore(config.dataDirectory),
+    sideEffects,
   );
   const dispatchRepository = new DispatchRepository(database.db);
   const dispatch = new DispatchService(dispatchRepository, roles, tools);
@@ -88,12 +95,21 @@ export function createAppContext(config: AppConfig): AppContext {
     database,
     tasks,
     runtime,
+    resume,
+    sideEffects,
     roles,
     tools,
     providers,
     modelInvoker,
     reactRuntime,
-    multiAgentRuntime: new MultiAgentRuntime(reactRuntime, roles, tools, dispatch),
+    multiAgentRuntime: new MultiAgentRuntime(
+      reactRuntime,
+      roles,
+      tools,
+      dispatch,
+      resume,
+      sideEffects,
+    ),
     dispatch,
     verifier,
     orchestrator: new DeterministicOrchestrator(

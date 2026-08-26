@@ -15,8 +15,11 @@ import type { CompletionContract } from "../../core/task/completion-contract.js"
 import type { TaskVerificationResult } from "../../core/verifier/command-verifier.js";
 import type { ToolRegistry } from "../../tools/registry/tool-registry.js";
 import type { ToolRiskLevel } from "../../tools/registry/types.js";
+import type { ResumeRepository } from "../../storage/resume-repository.js";
+import { FinishError } from "../../shared/errors.js";
 import { DeterministicRoleRouter, type RoleRoutingResult } from "../../core/routing/role-router.js";
 import type { InternalModelMessage, ModelProviderId } from "../model/types.js";
+import type { SideEffectLedger } from "./side-effect-ledger.js";
 import type { AgentEvent, ReActRunInput, TurnDecision } from "./types.js";
 
 export type TerminalAgentEvent = Extract<
@@ -107,6 +110,11 @@ export interface MultiAgentRunInput {
   ) => Promise<TaskVerificationResult>;
 }
 
+/** M4：从持久化 Checkpoint 恢复运行；userAnswer 是对上一 OPEN 用户请求的回答。 */
+export interface MultiAgentResumeInput extends MultiAgentRunInput {
+  userAnswer?: string;
+}
+
 export interface ReActRunner {
   run(input: ReActRunInput): AsyncIterable<AgentEvent>;
   checkpoint?(instanceId: string): { messages: readonly InternalModelMessage[] } | null;
@@ -119,7 +127,7 @@ export type MultiAgentEventHandler = (
 interface RunState {
   turns: number;
   modelCalls: number;
-  startedAt: number;
+  startedAt: string;
   activeAgents: AgentNode[];
   writeAuthorized: boolean;
   writeAuthorizationResolved: boolean;
@@ -136,6 +144,58 @@ interface RunState {
 interface DispatchResult {
   child: AgentNode;
   route: RoleRoutingResult;
+}
+
+/** RunState 的可持久化快照（activeAgents 为运行期内存树，不落盘）。 */
+interface RunStateSnapshot {
+  turns: number;
+  modelCalls: number;
+  startedAt: string;
+  writeAuthorized: boolean;
+  writeAuthorizationResolved: boolean;
+  completionRejections: number;
+  fingerprints: readonly string[];
+  stalledRounds: number;
+  recoveryMode: boolean;
+  recoveryExhausted: boolean;
+  criteria: readonly CriterionAssessment[];
+}
+
+function snapshotOf(state: RunState): RunStateSnapshot {
+  return {
+    turns: state.turns,
+    modelCalls: state.modelCalls,
+    startedAt: state.startedAt,
+    writeAuthorized: state.writeAuthorized,
+    writeAuthorizationResolved: state.writeAuthorizationResolved,
+    completionRejections: state.completionRejections,
+    fingerprints: [...state.fingerprints],
+    stalledRounds: state.stalledRounds,
+    recoveryMode: state.recoveryMode,
+    recoveryExhausted: state.recoveryExhausted,
+    criteria: state.criteria.map((item) => ({ ...item })),
+  };
+}
+
+function restoreState(snapshot: RunStateSnapshot): RunState {
+  return {
+    turns: snapshot.turns,
+    modelCalls: snapshot.modelCalls,
+    startedAt: snapshot.startedAt,
+    activeAgents: [],
+    writeAuthorized: snapshot.writeAuthorized,
+    writeAuthorizationResolved: snapshot.writeAuthorizationResolved,
+    criteriaEvaluated: snapshot.criteria.length > 0,
+    criteriaPassed: snapshot.criteria.every(
+      (item) => !item.required || item.status === "PASSED",
+    ),
+    criteria: snapshot.criteria.map((item) => ({ ...item })),
+    completionRejections: snapshot.completionRejections,
+    fingerprints: [...snapshot.fingerprints],
+    stalledRounds: snapshot.stalledRounds,
+    recoveryMode: snapshot.recoveryMode,
+    recoveryExhausted: snapshot.recoveryExhausted,
+  };
 }
 
 const STALL_LIMIT = 3;
@@ -259,14 +319,18 @@ function progressFingerprint(state: RunState, lastChildSummary: string | null): 
 
 export class MultiAgentRuntime {
   readonly #router: DeterministicRoleRouter;
+  readonly #resumeStore: ResumeRepository | null;
 
   public constructor(
     private readonly react: ReActRunner,
     private readonly roles: RoleRegistry,
     private readonly tools: ToolRegistry,
     private readonly dispatch: DispatchService,
+    resume: ResumeRepository | null = null,
+    private readonly sideEffects: SideEffectLedger | null = null,
   ) {
     this.#router = new DeterministicRoleRouter(roles);
+    this.#resumeStore = resume;
   }
 
   public async run(
@@ -292,7 +356,7 @@ export class MultiAgentRuntime {
     const state: RunState = {
       turns: 0,
       modelCalls: 0,
-      startedAt: Date.now(),
+      startedAt: new Date().toISOString(),
       activeAgents: [],
       writeAuthorized: input.allowWrite,
       writeAuthorizationResolved: input.allowWrite,
@@ -305,7 +369,198 @@ export class MultiAgentRuntime {
       recoveryMode: false,
       recoveryExhausted: false,
     };
-    return this.#executeAgent(root, [...(input.messages ?? [])], input, state, onEvent);
+    const session = this.#resumeStore?.startRunSession({
+      taskId: input.taskId,
+      rootInstanceId: root.instanceId,
+    });
+    const outcome = await this.#executeAgent(
+      root,
+      [...(input.messages ?? [])],
+      input,
+      state,
+      onEvent,
+    );
+    this.#finalizeRun(input, state, root, outcome, session?.id);
+    return outcome;
+  }
+
+  /**
+   * M4：恢复运行。从数据库重建预算账本，处理崩溃残留（孤儿 RUNNING 实例、
+   * 未关闭 Run 会话），恢复根实例消息与运行状态快照，注入用户回答后继续执行。
+   */
+  public async resume(
+    input: MultiAgentResumeInput,
+    onEvent: MultiAgentEventHandler = () => undefined,
+  ): Promise<AgentOutcome> {
+    if (!this.#resumeStore) {
+      throw new FinishError("恢复运行需要装配 ResumeRepository", "RESUME_NOT_CONFIGURED");
+    }
+    const rootInstance = this.dispatch.rootInstance(input.taskId);
+    if (!rootInstance) {
+      throw new FinishError(
+        `Task ${input.taskId} 没有根实例，无法恢复；请先运行 task agent-run`,
+        "RESUME_NO_ROOT_INSTANCE",
+      );
+    }
+    if (rootInstance.status === "BLOCKED") {
+      throw new FinishError(
+        `根实例已 BLOCKED（该次运行已结束并结算）。恢复仅适用于未结束的运行；` +
+          `请用 task agent-run 重新运行以获得新的预算和根实例`,
+        "RESUME_BLOCKED_ROOT",
+      );
+    }
+    if (["SUCCEEDED", "FAILED", "CANCELLED"].includes(rootInstance.status)) {
+      throw new FinishError(
+        `根实例已终态（${rootInstance.status}），无法恢复运行`,
+        "RESUME_TERMINAL_ROOT",
+      );
+    }
+
+    // 崩溃恢复：上一进程若异常退出，Run 会话仍处于 OPEN，其活动子实例是孤儿。
+    const openSessions = this.#resumeStore.openRunSessions(input.taskId);
+    const crashed = openSessions.length > 0;
+    const restoredRoot = this.dispatch.restoreTask(input.taskId);
+    if (!restoredRoot) {
+      throw new FinishError(`Task ${input.taskId} 账本恢复失败`, "RESUME_LEDGER_FAILED");
+    }
+    if (crashed) {
+      for (const session of openSessions) {
+        this.#resumeStore.finishRunSession(session.id, "CRASH_RECOVERED");
+      }
+    }
+    const orphans = this.dispatch
+      .listTaskInstances(input.taskId)
+      .filter(
+        (item) =>
+          item.parentInstanceId !== null &&
+          !["SUCCEEDED", "FAILED", "BLOCKED", "CANCELLED", "WAITING_USER"].includes(item.status),
+      );
+    for (const orphan of orphans) {
+      const nextStatus: AgentInstance["status"] =
+        orphan.status === "CREATED" ? "CANCELLED" : "BLOCKED";
+      this.dispatch.transition(orphan.id, nextStatus);
+      this.dispatch.settle(orphan.id, {
+        finalType: "STOPPED",
+        summary: crashed
+          ? "进程中断，子实例未完成，恢复时标记为阻塞"
+          : "Run 结束时子实例未完成，恢复时标记为阻塞",
+        evidence: [],
+        remainingRisks: [],
+        budgetUsed: orphan.budgetUsed,
+      });
+    }
+    if (crashed || orphans.length > 0) {
+      this.dispatch.recordRejection({
+        taskId: input.taskId,
+        parentInstanceId: null,
+        reason: `恢复运行：${crashed ? "检测到中断的 Run 会话" : "清理未完成子实例"}（${orphans.length} 个孤儿实例）`,
+        objective: "",
+      });
+    }
+
+    // 根实例回到 RUNNING。
+    const currentRoot = this.dispatch.getInstance(rootInstance.id);
+    if (!currentRoot) {
+      throw new FinishError(`根实例 ${rootInstance.id} 不存在`, "RESUME_NO_ROOT_INSTANCE");
+    }
+    if (currentRoot.status !== "RUNNING") {
+      this.dispatch.transition(currentRoot.id, "RUNNING");
+    }
+    const root: AgentNode = {
+      instanceId: currentRoot.id,
+      parentInstanceId: null,
+      roleId: currentRoot.roleId,
+      depth: 0,
+      objective: input.objective,
+    };
+
+    // 恢复运行状态快照与消息历史。
+    const runCheckpoint = this.#resumeStore.getRunCheckpoint(input.taskId);
+    const state: RunState = runCheckpoint
+      ? restoreState(runCheckpoint.state as unknown as RunStateSnapshot)
+      : {
+          turns: currentRoot.budgetUsed.turns,
+          modelCalls: currentRoot.budgetUsed.modelCalls,
+          startedAt: new Date().toISOString(),
+          activeAgents: [],
+          writeAuthorized: input.allowWrite,
+          writeAuthorizationResolved: input.allowWrite,
+          criteriaEvaluated: false,
+          criteriaPassed: false,
+          criteria: [],
+          completionRejections: 0,
+          fingerprints: [],
+          stalledRounds: 0,
+          recoveryMode: false,
+          recoveryExhausted: false,
+        };
+    const reactCheckpoint = this.react.checkpoint?.(currentRoot.id) ?? null;
+    const messages: InternalModelMessage[] = reactCheckpoint
+      ? [...reactCheckpoint.messages.slice(1)]
+      : [...(input.messages ?? [])];
+
+    // 注入用户回答并关闭 OPEN 请求。
+    if (input.userAnswer !== undefined) {
+      const openRequest = this.#resumeStore.latestOpenUserRequest(input.taskId);
+      if (openRequest) {
+        this.#resumeStore.answerUserRequest(openRequest.id, input.userAnswer);
+      }
+      messages.push({
+        role: "user",
+        content: JSON.stringify({
+          type: "USER_ANSWER",
+          question: openRequest?.question ?? "",
+          answer: input.userAnswer,
+          instruction:
+            "这是用户对上一轮请求的回答。基于该回答与已有证据继续推进目标，不要重复已执行的动作。",
+        }),
+        toolCalls: [],
+      });
+    }
+
+    const session = this.#resumeStore.startRunSession({
+      taskId: input.taskId,
+      rootInstanceId: currentRoot.id,
+    });
+    const outcome = await this.#executeAgent(root, messages, input, state, onEvent);
+    this.#finalizeRun(input, state, root, outcome, session.id);
+    return outcome;
+  }
+
+  #finalizeRun(
+    input: MultiAgentRunInput,
+    state: RunState,
+    root: AgentNode,
+    outcome: AgentOutcome,
+    sessionId: string | undefined,
+  ): void {
+    if (sessionId && this.#resumeStore) {
+      this.#resumeStore.finishRunSession(sessionId, `FINAL:${outcome.finalEvent.type}`);
+    }
+    this.#saveRunCheckpoint(input, state, root);
+    if (outcome.finalEvent.type === "ASK_USER" && this.#resumeStore) {
+      this.#resumeStore.openUserRequest({
+        taskId: input.taskId,
+        instanceId: root.instanceId,
+        requestType: "CLARIFICATION",
+        question: outcome.finalEvent.question,
+        defaultSuggestion: "",
+      });
+    }
+  }
+
+  #saveRunCheckpoint(
+    input: MultiAgentRunInput,
+    state: RunState,
+    root: AgentNode,
+  ): void {
+    if (!this.#resumeStore) return;
+    if (root.parentInstanceId !== null || root.depth !== 0) return;
+    this.#resumeStore.saveRunCheckpoint({
+      taskId: input.taskId,
+      rootInstanceId: root.instanceId,
+      state: snapshotOf(state) as unknown as Record<string, unknown>,
+    });
   }
 
   async #executeAgent(
@@ -328,7 +583,10 @@ export class MultiAgentRuntime {
       await onEvent({ type: "AGENT_FINISHED", agent, outcome: cancelledOutcome });
       return cancelledOutcome;
     }
-    this.dispatch.transition(agent.instanceId, "RUNNING");
+    const currentStatus = this.dispatch.getInstance(agent.instanceId)?.status;
+    if (currentStatus === "CREATED") {
+      this.dispatch.transition(agent.instanceId, "RUNNING");
+    }
     state.activeAgents.push(agent);
     const role = this.roles.get(agent.roleId);
     const messages = [...initialMessages];
@@ -347,6 +605,17 @@ export class MultiAgentRuntime {
           outcome = { agent, finalEvent, summary: terminalSummary(finalEvent) };
           break;
         }
+
+        // M4：用户跨进程将 Task 置为 PAUSED 后，运行循环在下一轮安全停止。
+        if (this.dispatch.taskPauseRequested(input.taskId)) {
+          const finalEvent = stopped(state.turns, "task paused by user");
+          await onEvent({ type: "AGENT_EVENT", agent, event: finalEvent });
+          this.#finishInstance(agent, finalEvent, "WAITING_USER");
+          outcome = { agent, finalEvent, summary: terminalSummary(finalEvent) };
+          break;
+        }
+
+        this.#saveRunCheckpoint(input, state, agent);
 
         if (agent.roleId === "orchestrator") {
           if (state.recoveryExhausted) {
@@ -414,6 +683,13 @@ export class MultiAgentRuntime {
             ? { mode: "recovery" as const }
             : {}),
           shouldAbort: () => this.dispatch.cancellationRequested(agent.instanceId),
+          ...(this.sideEffects
+            ? {
+                executedEffectKeys: [
+                  ...this.sideEffects.executedKeys(input.taskId, agent.instanceId),
+                ],
+              }
+            : {}),
         })) {
           if (event.type === "TURN_STARTED") state.turns += 1;
           if (event.type === "MODEL_FINISHED") state.modelCalls += 1;
@@ -872,7 +1148,7 @@ export class MultiAgentRuntime {
     const parentRole = this.roles.get(parent.roleId);
     const remainingMinutes = Math.max(
       0,
-      input.maxWallTimeMinutes - (Date.now() - state.startedAt) / 60_000,
+      input.maxWallTimeMinutes - (Date.now() - Date.parse(state.startedAt)) / 60_000,
     );
     const verification = isVerification(payload);
     const route = this.#router.route({
