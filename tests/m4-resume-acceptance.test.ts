@@ -21,6 +21,7 @@ import {
   type ReActRunner,
 } from "../src/runtime/react/multi-agent-runtime.js";
 import type { AgentEvent, ReActRunInput } from "../src/runtime/react/types.js";
+import type { InternalModelMessage } from "../src/runtime/model/types.js";
 import { editFileTool } from "../src/tools/filesystem/edit-file-tool.js";
 import { listFilesTool } from "../src/tools/filesystem/list-files-tool.js";
 import { readFileTool } from "../src/tools/filesystem/read-file-tool.js";
@@ -236,7 +237,7 @@ class CheckpointingFakeRunner implements ReActRunner {
     });
   }
 
-  public checkpoint(instanceId: string): { messages: readonly unknown[] } | null {
+  public checkpoint(instanceId: string): { messages: readonly InternalModelMessage[] } | null {
     const cp = this.store.get(instanceId);
     return cp ? { messages: cp.messages } : null;
   }
@@ -294,9 +295,10 @@ describe("M4 resume: waiting for user survives process restart", () => {
       // 用户请求已被回答并关闭。
       const request = phase2.resume.latestOpenUserRequest(phase2.taskId);
       expect(request).toBeNull();
-      const answered = phase2.resume.listUserRequests(phase2.taskId)[0];
-      expect(answered.status).toBe("ANSWERED");
-      expect(answered.answer).toBe("用方案 A");
+      const answered = phase2.resume.listUserRequests(phase2.taskId).at(0);
+      expect(answered).toBeDefined();
+      expect(answered?.status).toBe("ANSWERED");
+      expect(answered?.answer).toBe("用方案 A");
 
       // 恢复后的消息历史包含第一段的决策与注入的回答（尝试历史正确）。
       const orchestratorCall = (

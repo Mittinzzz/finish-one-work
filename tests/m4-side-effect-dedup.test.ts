@@ -28,7 +28,7 @@ class ScriptedProvider implements ModelProvider {
   public readonly id = "openai-compatible" as const;
 
   public constructor(
-    private readonly scripts: readonly (readonly InternalModelEvent[] | Error)[],
+    private scripts: (readonly InternalModelEvent[] | Error)[],
   ) {}
 
   public capabilities(): Promise<ModelCapabilities> {
