@@ -1,0 +1,9 @@
+DROP INDEX IF EXISTS criteria_results_task_id_idx;
+DROP INDEX IF EXISTS dispatch_audits_task_id_idx;
+DROP INDEX IF EXISTS routing_decisions_id_idx;
+DROP INDEX IF EXISTS agent_instances_parent_idx;
+DROP INDEX IF EXISTS agent_instances_task_id_idx;
+DROP TABLE IF EXISTS criteria_results;
+DROP TABLE IF EXISTS dispatch_audits;
+DROP TABLE IF EXISTS routing_decisions;
+DROP TABLE IF EXISTS agent_instances;
