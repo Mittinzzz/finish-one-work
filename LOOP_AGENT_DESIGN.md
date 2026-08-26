@@ -1676,16 +1676,19 @@ externalWrite: ask
 
 ## 28. 实施记录
 
-当前状态：M0 已标记 `finish-m0`，M1 已标记 `finish-m1`。M2 已在分支 `finish/m2-model-react-runtime` 完成统一 ModelProvider、OpenAI Responses、Anthropic Messages、Gemini、OpenAI-compatible、能力策略、统一 ReAct Runtime、结构化 Turn、模型候选选择、权限 Hook、Artifact 压缩及文件/Shell/Git 工具，并通过主环境测试、官方协议注入式三供应商 Runtime 冒烟、DeepSeek/通义契约、真实 CLI 离线兼容和安全边界验收；完成提交以 `finish-m2^{commit}` 查询。因本机未配置任何模型 API Key，未执行在线计费 API 冒烟，不将协议注入测试表述为云端实模验证。
+当前状态：M0 已标记 `finish-m0`，M1 已标记 `finish-m1`，M2 已标记 `finish-m2`。M2 遗留的在线冒烟已补全：用户在 `~/.finish/model-keys.env` 配置 DeepSeek 密钥（`deepseek-v4-flash`），通过 `scripts/m2-online-smoke.ts` 完成真实在线只读工具调用循环（`fs.read` → 结构化 RESULT，2 Turns，1547 tokens）。
+
+M3 已在分支 `finish/m3-recursive-dispatch`（基线 `6f02f14`）完成：持久化 Agent Instance 与生命周期状态机、唯一 Dispatch Service（一次性 `routing_decisions` 凭证、越权/深度/子数/并发/预算/循环目标/工具交集前置校验、`dispatch_audits` 审计）、父子预算账本（预留、实耗即时计入祖先与 Task 总账、结算返还）、取消传播（Task/实例级联、循环与 Turn 级 `shouldAbort` 检查）、独立 Verifier 与 Completion Contract 完成门禁（`criteria_results` 持久化、command 确定性优先、未全过不得 COMPLETED）、进展指纹与 Recovery 路由（三轮停滞进入恢复模式、恢复无效转 `WAITING_USER`）、CLI `task agent-run` 与 `task instances`。验收含 22 文件 119 测试（M3 新增 36 项）、lint、typecheck、build 与 DeepSeek 真实端到端冒烟（多 Agent 递归派发 → 文件写入 → 独立验证 → 确定性标准 PASSED → Task `COMPLETED`）；完成提交以 `finish-m3^{commit}` 查询，验收与回退细节见 `docs/M3_ACCEPTANCE_AND_ROLLBACK.md`。M3 数据迁移 `0002_m3_dispatch.sql` 附带回滚脚本与 `finish.db` 备份。
 
 下一步：
 
-1. M3 实现持久化 Agent Instance、受控递归 Dispatch、父子预算/取消传播和独立 Verifier，不复制第二套 ReAct 循环。
-2. M3 将 M2 的 `DELEGATION_REQUESTED` 事件接入唯一 Dispatch Service，并继续复用 M1/M2 的 RoleRouter、Tool Registry、权限、Evidence 和 Checkpoint。
+1. M4 实现 Checkpoint 恢复、resume、崩溃后未完成实例的自动恢复、用户请求队列与高风险副作用去重。
+2. M5 事件流 UI、报告、配置文件与初始化向导；完成 10 个基准任务并记录结果。
 3. 用户后续仍可修改本文档；影响既有决策的修改必须增加版本记录并同步相关需求、接口和验收条件。
 
 变更记录：
 
+- `v1.1`：M3 落地第 10 章派发协议与 22 节 M3 验收：Dispatch Service 成为唯一派发入口，一次性凭证、父子预算账本、取消传播、完成门禁与 Recovery 路由均有持久化与测试证据；M2 在线冒烟以 DeepSeek 补全。
 - `v1.0`：正式确认 CLI 命令为 `finish`、npm 包名为 `finish-one-thing`，清除 M0 前最后一个待确认项；完成 npm 名称占用初查，并将设计文档定版为开发唯一事实来源。
 - `v0.5`：确认 TypeScript、Node.js 22、npm、宿主机受限 Shell、仅写 Git 仓库、Completion Contract 混合确认与任务级预算策略；普通目录改为只读，并补齐预算默认值和确认规则。
 - `v0.4`：产品展示名确定为“完成一件事情”；首版改为自研统一 ReAct Runtime，并定义 OpenAI、Anthropic、Gemini 与 OpenAI-compatible 模型适配器；补充供应商能力契约和待确认选项解释。

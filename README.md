@@ -2,9 +2,9 @@
 
 `finish-one-thing` 是一个面向长任务的本地 Agent CLI。它以 Completion Contract 定义完成标准，通过显式状态机、角色权限、证据、预算和检查点控制循环执行。
 
-当前实现阶段：M2 多模型 ReAct Runtime，并新增了面向日常使用的交互式终端。已包含 M1 的确定性循环，以及统一 `ModelProvider`、OpenAI Responses、Anthropic Messages、Google Gen AI、OpenAI-compatible Chat Completions、能力策略、结构化 Turn 决策、一次格式修复、模型候选选择、权限 Hook、Artifact 压缩和受限本地工具。
+当前实现阶段：M3 递归派发与独立验证。已包含 M1 的确定性循环、M2 的统一多模型 ReAct Runtime（OpenAI Responses、Anthropic Messages、Google Gen AI、OpenAI-compatible、能力策略、权限 Hook、Artifact 压缩），以及 M3 的持久化 Agent Instance、唯一 Dispatch Service（一次性派发凭证、越权/深度/并发/预算/循环目标校验与审计）、父子预算预留与返还、取消传播、独立 Verifier 与 Completion Contract 完成门禁、进展指纹与 Recovery 路由。`REQUEST_DELEGATION` 现在会真实创建持久化子实例并在父实例 `WAITING_CHILD` 后把结构化结果注入父循环。
 
-M3 才会加入持久化 Agent Instance、递归 Dispatch、父子预算与取消传播；当前的 `REQUEST_DELEGATION` 只生成结构化事件，不创建子实例。
+崩溃后自动恢复与 resume 属于 M4；当前进程退出后未完成实例保留在数据库中，可审计但不会自动续跑。
 
 ## 快速开始
 
@@ -40,7 +40,7 @@ finish
 
 任意普通目录均为可读写模式，不要求初始化 Git；非 Git 目录会自动跳过 `git.status`、`git.diff` 等 Git 专用能力，不影响其他读写和检查。Orchestrator 只有在实际准备派发写入任务时才会询问授权。Explorer 可通过受控的 `web.search` 检索公开网页，再通过 `web.fetch` 读取官方或权威来源的正文；涉及最新资料或外部事实的任务不再遍历本地目录寻找答案，也不再只依赖搜索摘要。交互命令包括 `/model`、`/status`、`/history`、`/clear`、`/help` 和 `/exit`。也可以用 `finish chat /path/to/project` 显式指定工作目录。
 
-每个用户请求会创建一个可审计 Task，数据默认保存到工作区的 `.finish/finish.db`。交互会话保留最近上下文，但 M3 前不会递归创建子智能体。
+每个用户请求会创建一个可审计 Task，数据默认保存到工作区的 `.finish/finish.db`。交互会话保留最近上下文；写入类子任务会经派发授权后由 Worker 实例执行。
 
 ## 环境
 
@@ -113,6 +113,31 @@ node dist/cli/index.js react run <task-id> \
 
 `shell.run` 与 `shell.test` 当前只在 macOS 上启用：它们通过 `sandbox-exec` 拒绝网络访问和工作区、系统临时目录之外的文件写入，并过滤凭证及代理环境变量。其他平台尚无等价隔离后端，因此会安全拒绝执行，而不是降级为不受隔离的子进程。
 
+## 多 Agent 递归派发
+
+M3 的 `task agent-run` 执行完整多 Agent 流程：根 Orchestrator 按需派发 Explorer/Worker/Verifier 子实例，Worker 候选产物强制经过独立 Verifier，`command` 类完成标准由确定性 Verifier 裁决；所有必需标准通过后 Task 才进入 `COMPLETED`：
+
+```bash
+TASK_ID=$(node dist/cli/index.js task create \
+  --title "创建 done.txt" \
+  --objective "在工作目录创建 done.txt 文件，内容为 finished" \
+  --verify-command 'grep -q finished done.txt' \
+  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).id))')
+
+node dist/cli/index.js task agent-run "$TASK_ID" \
+  --provider openai-compatible \
+  --model deepseek-v4-flash \
+  --allow-write
+```
+
+查询持久化实例、标准结果、审计与预算账目：
+
+```bash
+node dist/cli/index.js task instances "$TASK_ID"
+```
+
+安全与预算规则：每次派发消耗一次性 `routing_decisions` 凭证；Worker 不能派发 Worker、Verifier 不能派发写角色，越权尝试写入 `dispatch_audits`；深度、子实例数、Task 并发与循环委派受策略限制；子预算从父额度预留并在结算时返还；根 Task 或父实例取消后活动后代不再发起模型或工具调用；连续三轮无进展进入 Recovery 模式，恢复无效时转入 `WAITING_USER` 而非机械循环。
+
 ## 确定性任务
 
 M1 Fake Planner 仍可离线运行：
@@ -147,8 +172,15 @@ node dist/cli/index.js task events "$TASK_ID"
 
 ## 测试证据
 
-测试包含四家 Provider 流协议契约、DeepSeek/通义兼容契约、三家官方协议适配器共用同一 Runtime 的只读工具循环、Worker 修复预置失败测试、Explorer Artifact、Capability 降级、模型候选越权、格式修复、截断流、工具权限和 Shell allow policy。
+测试包含四家 Provider 流协议契约、DeepSeek/通义兼容契约、三家官方协议适配器共用同一 Runtime 的只读工具循环、Worker 修复预置失败测试、Explorer Artifact、Capability 降级、模型候选越权、格式修复、截断流、工具权限和 Shell allow policy，以及 M3 的 Dispatch 越权与凭证重放、深度/并发/循环目标拒绝、父子预算预留与返还、取消传播、完成门禁与停滞恢复测试。
 
-如果本机未配置模型密钥，协议级测试仍可完全离线复现，但不代表已完成在线计费 API 冒烟。M2 验收记录会明确区分这两类证据。
+已配置 DeepSeek 密钥的环境可运行在线冒烟（真实模型只读工具调用循环）：
+
+```bash
+set -a; source ~/.finish/model-keys.env; set +a
+npx tsx scripts/m2-online-smoke.ts
+```
+
+协议级测试可完全离线复现；在线冒烟属于环境验证。M2/M3 验收记录会明确区分这两类证据。
 
 完整设计、里程碑和回退策略见 `LOOP_AGENT_DESIGN.md` 与 `docs/`。
