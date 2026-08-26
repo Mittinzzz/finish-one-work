@@ -138,6 +138,38 @@ node dist/cli/index.js task instances "$TASK_ID"
 
 安全与预算规则：每次派发消耗一次性 `routing_decisions` 凭证；Worker 不能派发 Worker、Verifier 不能派发写角色，越权尝试写入 `dispatch_audits`；深度、子实例数、Task 并发与循环委派受策略限制；子预算从父额度预留并在结算时返还；根 Task 或父实例取消后活动后代不再发起模型或工具调用；连续三轮无进展进入 Recovery 模式，恢复无效时转入 `WAITING_USER` 而非机械循环。
 
+## 暂停与恢复
+
+M4 支持真实长任务生命周期：等待用户、主动暂停甚至进程崩溃后都能从 Checkpoint 恢复，已确认的高风险副作用不会重复执行。
+
+```bash
+# 暂停运行中的任务（运行进程在下一轮安全停止并保存 Checkpoint）
+node dist/cli/index.js task pause "$TASK_ID"
+
+# 取消任务（级联取消全部活动实例，不再执行新的模型或工具调用）
+node dist/cli/index.js task cancel "$TASK_ID"
+
+# 查看用户请求队列、Run 会话与副作用账本
+node dist/cli/index.js task requests "$TASK_ID"
+
+# 回答等待用户的问题
+node dist/cli/index.js task answer "$TASK_ID" --answer "用方案 A"
+
+# 从 Checkpoint 恢复（等待用户/暂停/崩溃后），可顺带回答 OPEN 请求
+node dist/cli/index.js task resume "$TASK_ID" \
+  --provider openai-compatible \
+  --model deepseek-v4-flash \
+  --allow-write
+```
+
+恢复语义：
+
+- 等待用户时退出进程，重启后 `task resume` 继续运行；用户回答以 `USER_ANSWER` 消息注入根实例上下文。
+- 进程崩溃（`kill -9`、断电）后 `resume` 检测到未关闭的 Run 会话：孤儿子实例结算并标记 `BLOCKED`，根实例从持久化 Checkpoint 恢复继续执行，预算与尝试历史跨进程累计而不重置。
+- 高风险副作用（写文件、受控命令）以幂等键记入 `side_effects` 账本；恢复后相同工具与输入的调用会被跳过，不会重复修改文件。
+- BLOCKED 根实例代表该次运行已结束并结算，`resume` 会拒绝；用 `task agent-run` 重新运行可获得新的根实例与预算。
+- `task agent-run` 检测到未结束的根实例时自动走恢复路径（输出 `resumed: true`）。
+
 ## 确定性任务
 
 M1 Fake Planner 仍可离线运行：
@@ -172,7 +204,7 @@ node dist/cli/index.js task events "$TASK_ID"
 
 ## 测试证据
 
-测试包含四家 Provider 流协议契约、DeepSeek/通义兼容契约、三家官方协议适配器共用同一 Runtime 的只读工具循环、Worker 修复预置失败测试、Explorer Artifact、Capability 降级、模型候选越权、格式修复、截断流、工具权限和 Shell allow policy，以及 M3 的 Dispatch 越权与凭证重放、深度/并发/循环目标拒绝、父子预算预留与返还、取消传播、完成门禁与停滞恢复测试。
+测试包含四家 Provider 流协议契约、DeepSeek/通义兼容契约、三家官方协议适配器共用同一 Runtime 的只读工具循环、Worker 修复预置失败测试、Explorer Artifact、Capability 降级、模型候选越权、格式修复、截断流、工具权限和 Shell allow policy，M3 的 Dispatch 越权与凭证重放、深度/并发/循环目标拒绝、父子预算预留与返还、取消传播、完成门禁与停滞恢复测试，以及 M4 的 Checkpoint 跨进程恢复、副作用幂等去重、崩溃恢复、暂停安全停止与预算账本守恒测试。
 
 已配置 DeepSeek 密钥的环境可运行在线冒烟（真实模型只读工具调用循环）：
 

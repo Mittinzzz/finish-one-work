@@ -1680,14 +1680,17 @@ externalWrite: ask
 
 M3 已在分支 `finish/m3-recursive-dispatch`（基线 `6f02f14`）完成：持久化 Agent Instance 与生命周期状态机、唯一 Dispatch Service（一次性 `routing_decisions` 凭证、越权/深度/子数/并发/预算/循环目标/工具交集前置校验、`dispatch_audits` 审计）、父子预算账本（预留、实耗即时计入祖先与 Task 总账、结算返还）、取消传播（Task/实例级联、循环与 Turn 级 `shouldAbort` 检查）、独立 Verifier 与 Completion Contract 完成门禁（`criteria_results` 持久化、command 确定性优先、未全过不得 COMPLETED）、进展指纹与 Recovery 路由（三轮停滞进入恢复模式、恢复无效转 `WAITING_USER`）、CLI `task agent-run` 与 `task instances`。验收含 22 文件 119 测试（M3 新增 36 项）、lint、typecheck、build 与 DeepSeek 真实端到端冒烟（多 Agent 递归派发 → 文件写入 → 独立验证 → 确定性标准 PASSED → Task `COMPLETED`）；完成提交以 `finish-m3^{commit}` 查询，验收与回退细节见 `docs/M3_ACCEPTANCE_AND_ROLLBACK.md`。M3 数据迁移 `0002_m3_dispatch.sql` 附带回滚脚本与 `finish.db` 备份。
 
+M4 已在分支 `feature/m4-pause-resume`（基线 `cb42903`）完成：持久化 ReAct Checkpoint（`react_checkpoints` 表替换内存实现，进程退出后消息历史可恢复）、多 Agent 运行状态快照（`run_checkpoints` 按轮保存 RunState 并在恢复时重建）、Run 会话与崩溃检测（`run_sessions` OPEN 会话即判定崩溃并标记 `CRASH_RECOVERED`）、崩溃恢复（孤儿子实例结算转 `BLOCKED`、根实例从 Checkpoint 继续）、预算账本恢复（`BudgetLedger.fromInstances` 只 attach 非终态子实例保证守恒）、用户请求队列（`user_requests` OPEN/ANSWERED，回答以 `USER_ANSWER` 注入恢复上下文）、高风险副作用账本（`side_effects` 幂等键唯一索引，恢复后相同调用被 LoopGuard 跳过）、暂停/取消/BLOCKED 重试语义（PAUSED 循环级检测安全停止；BLOCKED 根实例拒绝 resume 并引导重跑，`rootInstance` 指向最新根）、CLI `task pause/cancel/requests/answer/resume` 与 `agent-run` 自动恢复。验收含 25 文件 129 测试（M4 新增 10 项）、lint、typecheck、build 与 DeepSeek 真实冒烟（`kill -9` 崩溃后 `task resume` 恢复至 `COMPLETED`，预算跨进程累计不重置，副作用账本幂等）；完成提交以 `finish-m4^{commit}` 查询，验收与回退细节见 `docs/M4_ACCEPTANCE_AND_ROLLBACK.md`。M4 数据迁移 `0003_m4_pause_resume.sql` 附带回滚脚本与 `finish.db.m3-backup` 备份。
+
 下一步：
 
-1. M4 实现 Checkpoint 恢复、resume、崩溃后未完成实例的自动恢复、用户请求队列与高风险副作用去重。
-2. M5 事件流 UI、报告、配置文件与初始化向导；完成 10 个基准任务并记录结果。
+1. M5 事件流 UI、报告、配置文件与初始化向导；完成 10 个基准任务并记录结果。
+2. M6 任务工作台（Runtime 稳定后实施）。
 3. 用户后续仍可修改本文档；影响既有决策的修改必须增加版本记录并同步相关需求、接口和验收条件。
 
 变更记录：
 
+- `v1.2`：M4 落地暂停与恢复：Checkpoint/RunState/Run 会话持久化，崩溃检测与孤儿实例回收，预算账本守恒恢复，用户请求队列与回答注入，高风险副作用幂等去重，BLOCKED 重试语义（新根实例新预算）与 CLI pause/cancel/requests/answer/resume。
 - `v1.1`：M3 落地第 10 章派发协议与 22 节 M3 验收：Dispatch Service 成为唯一派发入口，一次性凭证、父子预算账本、取消传播、完成门禁与 Recovery 路由均有持久化与测试证据；M2 在线冒烟以 DeepSeek 补全。
 - `v1.0`：正式确认 CLI 命令为 `finish`、npm 包名为 `finish-one-thing`，清除 M0 前最后一个待确认项；完成 npm 名称占用初查，并将设计文档定版为开发唯一事实来源。
 - `v0.5`：确认 TypeScript、Node.js 22、npm、宿主机受限 Shell、仅写 Git 仓库、Completion Contract 混合确认与任务级预算策略；普通目录改为只读，并补齐预算默认值和确认规则。
