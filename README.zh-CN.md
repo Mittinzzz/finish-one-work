@@ -4,7 +4,13 @@
 
 `finish-one-thing` 是一个面向长任务的本地 Agent CLI。它以 Completion Contract 定义完成标准，通过显式状态机、角色权限、证据、预算和检查点控制循环执行。
 
-当前实现阶段：M4 暂停与恢复。已包含 M1 的确定性循环、M2 的统一多模型 ReAct Runtime（OpenAI Responses、Anthropic Messages、Google Gen AI、OpenAI-compatible、能力策略、权限 Hook、Artifact 压缩）、M3 的持久化 Agent Instance 与唯一 Dispatch Service（一次性派发凭证、越权/深度/并发/预算/循环目标校验与审计、父子预算预留与返还、取消传播、独立 Verifier 与 Completion Contract 完成门禁、进展指纹与 Recovery 路由），以及 M4 的持久化 Checkpoint、Run 会话与崩溃检测、崩溃后自动恢复、用户请求队列、高风险副作用幂等账本与 pause/cancel/resume CLI。M5（CLI 产品化）为下一阶段。
+核心能力：
+
+- 以客观标准定义"完成"：verify command 必须真实通过，模型自述不算数
+- Orchestrator、Explorer、Worker、Verifier 多角色协作，最小权限派发，独立验证
+- 任务可暂停、可等待用户回答，进程崩溃后可从 Checkpoint 恢复，已确认的写入不会重复执行
+- 父子预算账本控制轮次、模型调用与时长开销，跨进程累计不重置
+- 实例、派发、预算、副作用全部落库，可用 CLI 查询审计
 
 ## 快速开始
 
@@ -115,7 +121,7 @@ node dist/cli/index.js react run <task-id> \
 
 ## 多 Agent 递归派发
 
-M3 的 `task agent-run` 执行完整多 Agent 流程：根 Orchestrator 按需派发 Explorer/Worker/Verifier 子实例，Worker 候选产物强制经过独立 Verifier，`command` 类完成标准由确定性 Verifier 裁决；所有必需标准通过后 Task 才进入 `COMPLETED`：
+`task agent-run` 执行完整多 Agent 流程：根 Orchestrator 按需派发 Explorer/Worker/Verifier 子实例，Worker 候选产物强制经过独立 Verifier，`command` 类完成标准由确定性 Verifier 裁决；所有必需标准通过后 Task 才进入 `COMPLETED`：
 
 ```bash
 TASK_ID=$(node dist/cli/index.js task create \
@@ -140,7 +146,7 @@ node dist/cli/index.js task instances "$TASK_ID"
 
 ## 暂停与恢复
 
-M4 支持真实长任务生命周期：等待用户、主动暂停甚至进程崩溃后都能从 Checkpoint 恢复，已确认的高风险副作用不会重复执行。
+支持真实长任务生命周期：等待用户、主动暂停甚至进程崩溃后都能从 Checkpoint 恢复，已确认的高风险副作用不会重复执行。
 
 ```bash
 # 暂停运行中的任务（运行进程在下一轮安全停止并保存 Checkpoint）
@@ -172,7 +178,7 @@ node dist/cli/index.js task resume "$TASK_ID" \
 
 ## 确定性任务
 
-M1 Fake Planner 仍可离线运行：
+确定性 Fake Planner 可离线运行（无需模型密钥）：
 
 ```bash
 node dist/cli/index.js init .
@@ -198,13 +204,13 @@ node dist/cli/index.js task events "$TASK_ID"
 - Role 工具上限、实例授权和风险等级在每次工具调用前重新求交集；拒绝产生 `TOOL_REJECTED` 事件。
 - 文件工具校验工作区真实路径并拒绝符号链接逃逸；大输出保存为 Artifact，只把头尾采样和引用放入上下文。
 - 只有确定性 Verifier 的全部必需标准通过，根 Task 才能进入 `COMPLETED`；模型的局部 `RETURN_RESULT` 不能修改 Task 完成状态。
-- MVP 默认不允许任意外网工具、供应商 Agent SDK、自动 Push、发布或部署。
+- 默认不允许任意外网工具、供应商 Agent SDK、自动 Push、发布或部署。
 - `web.search` 只访问固定搜索端点并返回公开网页的标题、链接和摘要。
 - `web.fetch` 只读访问公开的标准 HTTP/HTTPS URL，拒绝 URL 凭据、本机、私网、链路本地、保留地址、非标准端口及非文本响应，并限制超时、重定向、响应体和输出长度。Shell 仍拒绝网络访问。
 
 ## 测试证据
 
-测试包含四家 Provider 流协议契约、DeepSeek/通义兼容契约、三家官方协议适配器共用同一 Runtime 的只读工具循环、Worker 修复预置失败测试、Explorer Artifact、Capability 降级、模型候选越权、格式修复、截断流、工具权限和 Shell allow policy，M3 的 Dispatch 越权与凭证重放、深度/并发/循环目标拒绝、父子预算预留与返还、取消传播、完成门禁与停滞恢复测试，以及 M4 的 Checkpoint 跨进程恢复、副作用幂等去重、崩溃恢复、暂停安全停止与预算账本守恒测试。
+测试包含四家 Provider 流协议契约、DeepSeek/通义兼容契约、三家官方协议适配器共用同一 Runtime 的只读工具循环、Worker 修复预置失败测试、Explorer Artifact、Capability 降级、模型候选越权、格式修复、截断流、工具权限和 Shell allow policy，以及 Dispatch 越权与凭证重放、深度/并发/循环目标拒绝、父子预算预留与返还、取消传播、完成门禁与停滞恢复、Checkpoint 跨进程恢复、副作用幂等去重、崩溃恢复、暂停安全停止与预算账本守恒测试。
 
 已配置 DeepSeek 密钥的环境可运行在线冒烟（真实模型只读工具调用循环）：
 
@@ -213,6 +219,6 @@ set -a; source ~/.finish/model-keys.env; set +a
 npx tsx scripts/m2-online-smoke.ts
 ```
 
-协议级测试可完全离线复现；在线冒烟属于环境验证。各里程碑验收记录会明确区分这两类证据。
+协议级测试可完全离线复现；在线冒烟属于环境验证。验收记录会明确区分这两类证据。
 
-完整设计、里程碑和回退策略见 `LOOP_AGENT_DESIGN.md` 与 `docs/`。
+完整设计与回退策略见 `LOOP_AGENT_DESIGN.md` 与 `docs/`。

@@ -10,8 +10,8 @@ checkpointed to SQLite, so "done" means proven and a killed process is just a pa
 
 ![Node.js](https://img.shields.io/badge/node-%3E%3D20.19-339933?logo=node.js&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
+![Storage](https://img.shields.io/badge/storage-SQLite%20checkpoints-003B57?logo=sqlite&logoColor=white)
 ![Tests](https://img.shields.io/badge/tests-129%20passing-2EA043)
-![Milestone](https://img.shields.io/badge/milestone-M4%20complete-blue)
 
 English | [简体中文](README.zh-CN.md)
 
@@ -192,7 +192,8 @@ node dist/cli/index.js task requests 9d4f2c1e-...
 
 ## Pause, resume, crash recovery
 
-This is the M4 milestone, built for real long tasks:
+Long tasks live across process boundaries, so the CLI gives you full lifecycle
+control:
 
 ```bash
 # Pause: the running loop stops safely at the next turn and saves a checkpoint
@@ -286,15 +287,14 @@ FINISH_OPENAI_COMPATIBLE_MODEL=deepseek-v4-flash
 
 ## Roadmap
 
-| Milestone | Scope | Status |
-| --- | --- | --- |
-| M0 | Project scaffolding, full design document | Done |
-| M1 | Deterministic offline loop, task and evidence persistence | Done |
-| M2 | Provider-agnostic ReAct runtime, tool registry, permissions | Done |
-| M3 | Recursive multi-agent dispatch, budgets, cancellation, completion gate | Done |
-| M4 | Pause and resume, crash recovery, side-effect idempotency | Done |
-| M5 | CLI productization: event-stream UI, reports, config, onboarding | Next |
-| M6 | Web workbench: task list, details, logs, evidence, artifacts | Planned |
+| Feature set | Status |
+| --- | --- |
+| Deterministic offline loop, task and evidence persistence | Done |
+| Provider-agnostic ReAct runtime, tool registry, permissions | Done |
+| Recursive multi-agent dispatch, budgets, cancellation, completion gate | Done |
+| Pause and resume, crash recovery, side-effect idempotency | Done |
+| CLI productization: event-stream UI, reports, config, onboarding | Next |
+| Web workbench: task list, details, logs, evidence, artifacts | Planned |
 
 ## Testing and evidence
 
@@ -305,11 +305,11 @@ FINISH_OPENAI_COMPATIBLE_MODEL=deepseek-v4-flash
   refund, cancellation propagation, the completion gate, stall fingerprinting
   and recovery routing, checkpoint restore across simulated process restarts,
   side-effect dedup after resume, and crash recovery with ledger conservation.
-- Gates on every milestone: `npm run typecheck`, `npm run lint`, `npm test`,
+- Gates on every change: `npm run typecheck`, `npm run lint`, `npm test`,
   `npm run build`.
-- Online smoke tests with real models (DeepSeek) are recorded per milestone in
-  `docs/`, including a `kill -9` crash followed by a successful resume to
-  `COMPLETED` with budget accumulation intact.
+- Online smoke tests with real models (DeepSeek) are recorded in `docs/`,
+  including a `kill -9` crash followed by a successful resume to `COMPLETED`
+  with budget accumulation intact.
 
 ```bash
 npm run typecheck
@@ -321,10 +321,9 @@ npm run build
 ## Documentation
 
 - `LOOP_AGENT_DESIGN.md`: the complete design document (Chinese), the single
-  source of truth for requirements, interfaces, milestones, and rollback
-  strategy.
-- `docs/M*_ACCEPTANCE_AND_ROLLBACK.md`: per-milestone acceptance records,
-  online smoke evidence, and rollback procedures.
+  source of truth for requirements, interfaces, and rollback strategy.
+- `docs/`: acceptance records, online smoke evidence, and rollback procedures
+  for each delivery phase.
 
 ## Project layout
 
