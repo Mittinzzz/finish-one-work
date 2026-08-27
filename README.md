@@ -1,14 +1,119 @@
-# 完成一件事情
+<div align="center">
 
-`finish-one-thing` 是一个面向长任务的本地 Agent CLI。它以 Completion Contract 定义完成标准，通过显式状态机、角色权限、证据、预算和检查点控制循环执行。
+# Finish One Thing
 
-当前实现阶段：M3 递归派发与独立验证。已包含 M1 的确定性循环、M2 的统一多模型 ReAct Runtime（OpenAI Responses、Anthropic Messages、Google Gen AI、OpenAI-compatible、能力策略、权限 Hook、Artifact 压缩），以及 M3 的持久化 Agent Instance、唯一 Dispatch Service（一次性派发凭证、越权/深度/并发/预算/循环目标校验与审计）、父子预算预留与返还、取消传播、独立 Verifier 与 Completion Contract 完成门禁、进展指纹与 Recovery 路由。`REQUEST_DELEGATION` 现在会真实创建持久化子实例并在父实例 `WAITING_CHILD` 后把结构化结果注入父循环。
+**One task at a time. Verified done. Crash-proof.**
 
-崩溃后自动恢复与 resume 属于 M4；当前进程退出后未完成实例保留在数据库中，可审计但不会自动续跑。
+A local-first agent CLI for long-running coding tasks. Every task is wrapped in a
+Completion Contract, executed by a least-privilege multi-agent workflow, and
+checkpointed to SQLite, so "done" means proven and a killed process is just a pause.
 
-## 快速开始
+![Node.js](https://img.shields.io/badge/node-%3E%3D20.19-339933?logo=node.js&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-129%20passing-2EA043)
+![Milestone](https://img.shields.io/badge/milestone-M4%20complete-blue)
 
-首次在本仓库构建并链接命令：
+English | [简体中文](README.zh-CN.md)
+
+</div>
+
+---
+
+## Why this exists
+
+Most agent CLIs treat "done" as a claim. Long tasks die with the terminal. Retries
+re-run side effects. One all-powerful agent means one all-powerful blast radius.
+
+Finish One Thing takes the opposite position: an agent should finish one task,
+prove it finished, survive interruptions, and never repeat a confirmed action.
+
+| Concern | Typical chat agent | Finish One Thing |
+| --- | --- | --- |
+| "Done" | The model says so | A verify command must exit 0 |
+| Process exit | Context is lost | Checkpoints in SQLite; resume later |
+| Retry after crash | Side effects re-run | Side-effect ledger skips confirmed writes |
+| Cost control | Unbounded | Parent-child budget ledger, per-instance caps |
+| Permissions | One agent, all tools | Role-scoped grants, one-time dispatch vouchers |
+| Auditability | Chat scrollback | Queryable rows: instances, routing, budgets, effects |
+
+## Key features
+
+**Completion Contract.** A task is created with explicit success criteria and a
+verify command. The task can only reach `COMPLETED` when every required criterion
+passes. Deterministic command verification outranks model self-assessment: a Worker
+claiming "tests pass" is not evidence; a zero exit code is.
+
+**Multi-agent with separation of duties.** The Orchestrator routes. The Explorer
+investigates with read-only tools. The Worker edits inside an explicit scope. The
+Verifier checks the candidate artifact independently and never inherits the
+Worker's conclusions. Every dispatch consumes a one-time voucher checked against
+role permissions, depth limits, concurrency caps, budget, objective cycles, and
+tool intersections.
+
+**Real long-task lifecycle.** Pause, cancel, ask the user, and resume across
+processes. Kill the process mid-run with `kill -9`: `task resume` detects the
+orphaned run session, settles interrupted child instances, restores the budget
+ledger from SQLite, and continues from the last checkpoint with the full attempt
+history intact.
+
+**Side-effect idempotency.** Every high-risk tool call (file writes, controlled
+commands) is recorded under a stable idempotency key. After a resume, the same
+call is recognized and skipped, so a confirmed write never executes twice.
+
+**Budget ledger.** Turns, model calls, and wall time are reserved from parent to
+child, consumed with immediate propagation up the tree, and refunded on settle.
+Budget usage survives process restarts and keeps accumulating instead of
+resetting.
+
+**Provider-agnostic runtime.** One self-built ReAct runtime drives OpenAI
+(Responses), Anthropic (Messages), Google Gemini, and any OpenAI-compatible
+endpoint such as DeepSeek or Qwen. Vendor SDKs only carry model requests. The
+loop, state machine, routing, and checkpoints are fully owned by this project,
+with no vendor agent SDK in the control path.
+
+**Auditable by construction.** Agent instances, routing decisions, budget
+entries, criteria results, side effects, user requests, and checkpoints are all
+persistent rows you can query with the CLI.
+
+**Security-first defaults.** Least privilege at every hop, sandboxed shell
+execution, SSRF-protected web tools, path traversal defense, and a full audit
+trail. See the [security model](#security-model).
+
+## How it works
+
+```mermaid
+flowchart TD
+    T["Task + Completion Contract"] --> O["Orchestrator (root instance)"]
+    O -- "one-time voucher + policy checks" --> E["Explorer (read-only)"]
+    O -- "one-time voucher + policy checks" --> W["Worker (scoped writes)"]
+    O -- "one-time voucher + policy checks" --> V["Verifier (independent)"]
+    W -- "candidate artifact" --> V
+    V --> G{"Completion gate"}
+    O --> G
+    G -- "all criteria PASSED" --> C["COMPLETED"]
+    G -- "any criterion FAILED" --> O
+```
+
+Gate priority is deterministic: a `command` criterion is decided by the
+CommandVerifier and cannot be overridden by any model. `agent_rubric` criteria
+fall to the independent Verifier instance. Only when every required criterion is
+`PASSED` can the task complete.
+
+Task lifecycle is an explicit, code-enforced state machine. The model can propose
+transitions; only the runtime can execute them:
+
+```text
+DRAFT → READY → RUNNING → VERIFYING → COMPLETED
+                     ├── WAITING_USER  (resumable with an answer)
+                     ├── PAUSED        (resumable)
+                     ├── BLOCKED       (re-runnable with a fresh budget)
+                     └── CANCELLED / FAILED
+```
+
+## Quick start
+
+Requirements: Node.js >= 20.19 (Node 22 is the primary validation target), npm.
+Git is optional and only needed for `git.status` / `git.diff` tools.
 
 ```bash
 npm ci
@@ -16,203 +121,236 @@ npm run build
 npm link
 ```
 
-把模型配置统一放在用户目录，文件权限必须为 `600`：
+Put model credentials in `~/.finish/model-keys.env` (permissions must be 600):
 
 ```bash
-mkdir -p ~/.finish
-chmod 700 ~/.finish
-nano ~/.finish/model-keys.env
+mkdir -p ~/.finish && chmod 700 ~/.finish
+cat > ~/.finish/model-keys.env <<'EOF'
+DEEPSEEK_API_KEY='sk-your-key'
+FINISH_OPENAI_COMPATIBLE_MODEL='deepseek-v4-flash'
+EOF
 chmod 600 ~/.finish/model-keys.env
 ```
 
-DeepSeek 示例：
+Or export standard keys directly: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+`GEMINI_API_KEY`.
+
+Start the interactive terminal in any directory (no Git init required):
 
 ```bash
-DEEPSEEK_API_KEY='你的密钥'
-FINISH_OPENAI_COMPATIBLE_MODEL='deepseek-v4-flash'
+finish            # current directory
+finish chat ~/projects/my-app
 ```
 
-在任意目录执行即可进入界面：
+Interactive commands: `/model`, `/status`, `/history`, `/clear`, `/help`, `/exit`.
+
+## Walkthrough: your first verified task
+
+Create a task with a Completion Contract. The verify command defines what
+"done" objectively means:
 
 ```bash
-finish
+node dist/cli/index.js task create \
+  --title "Create done.txt" \
+  --objective "Create done.txt in the working directory containing the word finished" \
+  --verify-command 'grep -q finished done.txt'
+# => { "id": "9d4f2c1e-...", "status": "DRAFT", ... }
 ```
 
-任意普通目录均为可读写模式，不要求初始化 Git；非 Git 目录会自动跳过 `git.status`、`git.diff` 等 Git 专用能力，不影响其他读写和检查。Orchestrator 只有在实际准备派发写入任务时才会询问授权。Explorer 可通过受控的 `web.search` 检索公开网页，再通过 `web.fetch` 读取官方或权威来源的正文；涉及最新资料或外部事实的任务不再遍历本地目录寻找答案，也不再只依赖搜索摘要。交互命令包括 `/model`、`/status`、`/history`、`/clear`、`/help` 和 `/exit`。也可以用 `finish chat /path/to/project` 显式指定工作目录。
-
-每个用户请求会创建一个可审计 Task，数据默认保存到工作区的 `.finish/finish.db`。交互会话保留最近上下文；写入类子任务会经派发授权后由 Worker 实例执行。
-
-## 环境
-
-- Node.js 20.19 或更高版本；Node.js 22 是主要验收版本
-- npm
-- Git（可选，仅 `git.status`、`git.diff` 等 Git 专用工具需要）
+Run the full multi-agent workflow:
 
 ```bash
-npm ci
+node dist/cli/index.js task agent-run 9d4f2c1e-... \
+  --provider openai-compatible \
+  --model deepseek-v4-flash \
+  --allow-write
+```
+
+Trimmed output of a successful run:
+
+```json
+{
+  "task": { "status": "COMPLETED" },
+  "outcome": { "roleId": "orchestrator", "finalType": "RESULT" },
+  "criteriaResults": [
+    { "criterionId": "criterion-1", "status": "PASSED", "verifiedBy": "COMMAND_VERIFIER" }
+  ],
+  "instances": [
+    { "roleId": "orchestrator", "depth": 0, "status": "SUCCEEDED" },
+    { "roleId": "worker", "depth": 1, "status": "SUCCEEDED" },
+    { "roleId": "verifier", "depth": 1, "status": "SUCCEEDED" }
+  ]
+}
+```
+
+Inspect everything that happened, as data:
+
+```bash
+node dist/cli/index.js task instances 9d4f2c1e-...
+node dist/cli/index.js task requests 9d4f2c1e-...
+```
+
+## Pause, resume, crash recovery
+
+This is the M4 milestone, built for real long tasks:
+
+```bash
+# Pause: the running loop stops safely at the next turn and saves a checkpoint
+node dist/cli/index.js task pause "$TASK_ID"
+
+# Cancel: cascades to every active agent instance; no new model or tool calls
+node dist/cli/index.js task cancel "$TASK_ID"
+
+# Answer a question the agent asked you
+node dist/cli/index.js task answer "$TASK_ID" --answer "Use option A"
+
+# Resume: from waiting-user, paused, or even a crashed process
+node dist/cli/index.js task resume "$TASK_ID" \
+  --provider openai-compatible --model deepseek-v4-flash --allow-write
+```
+
+The crash scenario, end to end:
+
+```text
+1. Start a run. Kill the process mid-flight (kill -9, power loss, SSH drop).
+2. The run session stays OPEN in SQLite; the root instance is left mid-state.
+3. Later, `task resume` from a fresh process:
+   - detects the orphaned run session and marks it CRASH_RECOVERED
+   - settles interrupted child instances as BLOCKED and refunds their budgets
+   - rebuilds the parent-child budget ledger from persisted rows
+   - restores the root instance's message history from its checkpoint
+   - skips any side effect already recorded in the ledger
+   - continues the task with accumulated budget and attempt history
+```
+
+`task agent-run` on a task with an unfinished root instance automatically takes
+the resume path (the output reports `resumed: true`). A BLOCKED root means that
+run has been settled: re-run `task agent-run` for a fresh root instance and
+budget.
+
+## CLI surface
+
+| Command | Purpose |
+| --- | --- |
+| `finish` | Interactive terminal (chat plus task tools) |
+| `task create` | Create a task with a Completion Contract |
+| `task agent-run` | Full multi-agent run with verification gate |
+| `task pause` / `task cancel` | Pause or cancel a running task |
+| `task answer` / `task requests` | Answer or inspect user requests |
+| `task resume` | Resume from checkpoint (waiting, paused, crashed) |
+| `task instances` | Instances, criteria results, audits, budget ledger |
+| `task events` / `evidence` / `iterations` | Append-only audit data |
+| `react run` | Single agent instance with explicit tool grants |
+| `providers` | Query provider capabilities offline, no API calls |
+| `roles` / `tools` | Inspect registered roles, tools, risk levels |
+
+## Security model
+
+- The agent loop, state transitions, routing, budgets, and checkpoints are all
+  program code. The model proposes actions; the runtime validates and executes.
+- Every tool call re-intersects Role tools, Task grants, parent grants, and risk
+  levels. Violations emit `TOOL_REJECTED` and are auditable.
+- Dispatch requires a one-time voucher that is atomically consumed. Replays are
+  rejected and recorded.
+- `shell.run` accepts no shell strings. It only runs allow-listed scripts such as
+  `npm test`, `test:*`, `lint`, `typecheck`, and `check:*`. Deploy, publish,
+  install, arbitrary Node scripts, and network commands are refused.
+- Shell execution is currently macOS-only via `sandbox-exec`: no network access,
+  writes confined to the workspace and system temp dirs, credential and proxy
+  environment variables filtered. Other platforms safely refuse rather than run
+  unsandboxed.
+- `web.fetch` blocks URL credentials, localhost, private, link-local, and
+  reserved addresses, non-standard ports, and non-text responses, with time,
+  redirect, and size limits.
+- File tools resolve real paths and reject symlink escapes. Large outputs become
+  Artifacts; only sampled head, tail, and references enter the model context.
+- No vendor agent SDKs in the control loop. No automatic push, publish, or
+  deploy. Secrets never enter model context, SQLite, or logs.
+
+## Model providers
+
+| Provider | Protocol | Status |
+| --- | --- | --- |
+| OpenAI | Responses API | Verified |
+| Anthropic | Messages API | Verified |
+| Google Gemini | Gen AI SDK | Verified |
+| OpenAI-compatible | Chat Completions | DeepSeek verified, Qwen tested; other endpoints must pass the contract tests |
+
+Configure any OpenAI-compatible service with three environment variables:
+
+```bash
+FINISH_OPENAI_COMPATIBLE_BASE_URL=https://api.deepseek.com
+FINISH_OPENAI_COMPATIBLE_API_KEY_ENV=DEEPSEEK_API_KEY
+FINISH_OPENAI_COMPATIBLE_MODEL=deepseek-v4-flash
+```
+
+## Roadmap
+
+| Milestone | Scope | Status |
+| --- | --- | --- |
+| M0 | Project scaffolding, full design document | Done |
+| M1 | Deterministic offline loop, task and evidence persistence | Done |
+| M2 | Provider-agnostic ReAct runtime, tool registry, permissions | Done |
+| M3 | Recursive multi-agent dispatch, budgets, cancellation, completion gate | Done |
+| M4 | Pause and resume, crash recovery, side-effect idempotency | Done |
+| M5 | CLI productization: event-stream UI, reports, config, onboarding | Next |
+| M6 | Web workbench: task list, details, logs, evidence, artifacts | Planned |
+
+## Testing and evidence
+
+- 25 test files, 129 tests, all passing. Protocol-level tests run fully offline.
+- Coverage includes provider stream contract tests, tool permission enforcement,
+  dispatch policy rejections (depth, concurrency, cycles, budget, tool
+  intersection), voucher replay rejection, parent-child budget reservation and
+  refund, cancellation propagation, the completion gate, stall fingerprinting
+  and recovery routing, checkpoint restore across simulated process restarts,
+  side-effect dedup after resume, and crash recovery with ledger conservation.
+- Gates on every milestone: `npm run typecheck`, `npm run lint`, `npm test`,
+  `npm run build`.
+- Online smoke tests with real models (DeepSeek) are recorded per milestone in
+  `docs/`, including a `kill -9` crash followed by a successful resume to
+  `COMPLETED` with budget accumulation intact.
+
+```bash
 npm run typecheck
 npm run lint
 npm test
 npm run build
 ```
 
-`better-sqlite3` 是原生模块。切换 Node.js 主版本后必须重新运行 `npm ci`，不能复用旧 `node_modules`。
+## Documentation
 
-## 模型配置
+- `LOOP_AGENT_DESIGN.md`: the complete design document (Chinese), the single
+  source of truth for requirements, interfaces, milestones, and rollback
+  strategy.
+- `docs/M*_ACCEPTANCE_AND_ROLLBACK.md`: per-milestone acceptance records,
+  online smoke evidence, and rollback procedures.
 
-交互模式启动时自动读取 `~/.finish/model-keys.env`，并拒绝权限比 `600` 更宽的文件。已存在的进程环境变量优先，不会被文件覆盖。Provider 不把密钥写入模型上下文、SQLite 或日志：
+## Project layout
 
-```bash
-export OPENAI_API_KEY=...
-export ANTHROPIC_API_KEY=...
-export GEMINI_API_KEY=...
+```text
+src/
+  agent/roles/        Role definitions and registry
+  core/               State machines, dispatch service, routing, budgets, verifier
+  runtime/model/      Provider adapters, capability policy, model invoker
+  runtime/react/      ReAct runtime, multi-agent runtime, checkpoints, ledgers
+  tools/              Filesystem, shell, git, web tools
+  storage/            SQLite schema, migrations, repositories
+  cli/                Interactive terminal and command program
+migrations/           Versioned SQL migrations with rollback scripts
 ```
 
-OpenAI-compatible 默认使用 DeepSeek：
+## Limitations
 
-```bash
-export DEEPSEEK_API_KEY=...
-export FINISH_OPENAI_COMPATIBLE_BASE_URL=https://api.deepseek.com
-export FINISH_OPENAI_COMPATIBLE_API_KEY_ENV=DEEPSEEK_API_KEY
-export FINISH_OPENAI_COMPATIBLE_MODEL=deepseek-v4-flash
-```
+- Shell execution (`shell.run`, `shell.test`) is macOS-only for now, due to the
+  `sandbox-exec` isolation backend. Other platforms refuse safely.
+- During a resume, newly dispatched child instances start with fresh context;
+  only the root instance restores its message history.
+- Resumed instances deduplicate side effects per instance. The same write
+  executed by a different instance runs for real; the ledger just refuses to
+  double-count it.
 
-通义千问等兼容服务可通过相同三个 `FINISH_OPENAI_COMPATIBLE_*` 变量切换。未通过契约测试的兼容服务不能标记为已验证支持。
+## License
 
-离线查询本地能力画像，不会发起 API 请求：
-
-```bash
-node dist/cli/index.js providers
-node dist/cli/index.js providers --provider openai --model gpt-5-mini
-```
-
-## ReAct 运行
-
-先创建 Task，再明确指定 Provider、模型、Role 和本次实例的最小工具授权：
-
-```bash
-node dist/cli/index.js react run <task-id> \
-  --provider anthropic \
-  --model claude-sonnet-4-6 \
-  --role explorer \
-  --allow-tool fs.list fs.read fs.search web.search web.fetch git.status git.diff
-```
-
-Worker 的本地写工具还需要显式 `--allow-write`：
-
-```bash
-node dist/cli/index.js react run <task-id> \
-  --provider openai \
-  --model gpt-5-mini \
-  --role worker \
-  --allow-tool fs.read fs.search fs.edit shell.run git.status git.diff \
-  --allow-write
-```
-
-命令逐行输出统一 `AgentEvent`。`shell.run` 不接受 Shell 字符串，只允许 `npm test` 或 `test:*`、`lint`、`typecheck`、`check:*` 脚本；部署、发布、安装、任意 Node 脚本和网络命令会被拒绝。`shell.test` 仅供确定性 Completion Contract Verifier 使用，模型不可调用。
-
-`shell.run` 与 `shell.test` 当前只在 macOS 上启用：它们通过 `sandbox-exec` 拒绝网络访问和工作区、系统临时目录之外的文件写入，并过滤凭证及代理环境变量。其他平台尚无等价隔离后端，因此会安全拒绝执行，而不是降级为不受隔离的子进程。
-
-## 多 Agent 递归派发
-
-M3 的 `task agent-run` 执行完整多 Agent 流程：根 Orchestrator 按需派发 Explorer/Worker/Verifier 子实例，Worker 候选产物强制经过独立 Verifier，`command` 类完成标准由确定性 Verifier 裁决；所有必需标准通过后 Task 才进入 `COMPLETED`：
-
-```bash
-TASK_ID=$(node dist/cli/index.js task create \
-  --title "创建 done.txt" \
-  --objective "在工作目录创建 done.txt 文件，内容为 finished" \
-  --verify-command 'grep -q finished done.txt' \
-  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).id))')
-
-node dist/cli/index.js task agent-run "$TASK_ID" \
-  --provider openai-compatible \
-  --model deepseek-v4-flash \
-  --allow-write
-```
-
-查询持久化实例、标准结果、审计与预算账目：
-
-```bash
-node dist/cli/index.js task instances "$TASK_ID"
-```
-
-安全与预算规则：每次派发消耗一次性 `routing_decisions` 凭证；Worker 不能派发 Worker、Verifier 不能派发写角色，越权尝试写入 `dispatch_audits`；深度、子实例数、Task 并发与循环委派受策略限制；子预算从父额度预留并在结算时返还；根 Task 或父实例取消后活动后代不再发起模型或工具调用；连续三轮无进展进入 Recovery 模式，恢复无效时转入 `WAITING_USER` 而非机械循环。
-
-## 暂停与恢复
-
-M4 支持真实长任务生命周期：等待用户、主动暂停甚至进程崩溃后都能从 Checkpoint 恢复，已确认的高风险副作用不会重复执行。
-
-```bash
-# 暂停运行中的任务（运行进程在下一轮安全停止并保存 Checkpoint）
-node dist/cli/index.js task pause "$TASK_ID"
-
-# 取消任务（级联取消全部活动实例，不再执行新的模型或工具调用）
-node dist/cli/index.js task cancel "$TASK_ID"
-
-# 查看用户请求队列、Run 会话与副作用账本
-node dist/cli/index.js task requests "$TASK_ID"
-
-# 回答等待用户的问题
-node dist/cli/index.js task answer "$TASK_ID" --answer "用方案 A"
-
-# 从 Checkpoint 恢复（等待用户/暂停/崩溃后），可顺带回答 OPEN 请求
-node dist/cli/index.js task resume "$TASK_ID" \
-  --provider openai-compatible \
-  --model deepseek-v4-flash \
-  --allow-write
-```
-
-恢复语义：
-
-- 等待用户时退出进程，重启后 `task resume` 继续运行；用户回答以 `USER_ANSWER` 消息注入根实例上下文。
-- 进程崩溃（`kill -9`、断电）后 `resume` 检测到未关闭的 Run 会话：孤儿子实例结算并标记 `BLOCKED`，根实例从持久化 Checkpoint 恢复继续执行，预算与尝试历史跨进程累计而不重置。
-- 高风险副作用（写文件、受控命令）以幂等键记入 `side_effects` 账本；恢复后相同工具与输入的调用会被跳过，不会重复修改文件。
-- BLOCKED 根实例代表该次运行已结束并结算，`resume` 会拒绝；用 `task agent-run` 重新运行可获得新的根实例与预算。
-- `task agent-run` 检测到未结束的根实例时自动走恢复路径（输出 `resumed: true`）。
-
-## 确定性任务
-
-M1 Fake Planner 仍可离线运行：
-
-```bash
-node dist/cli/index.js init .
-
-TASK_ID=$(node dist/cli/index.js task create \
-  --title "生成结果文件" \
-  --objective "创建 result.txt 并验证内容" \
-  --verify-command "node -e \"const fs=require('fs');process.exit(fs.readFileSync('result.txt','utf8')==='done'?0:1)\"" \
-  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).id))')
-
-node dist/cli/index.js task run "$TASK_ID" --write-file result.txt --content done
-node dist/cli/index.js task evidence "$TASK_ID"
-node dist/cli/index.js task events "$TASK_ID"
-```
-
-运行数据默认保存在目标工作目录的 `.finish/finish.db`，Artifact 保存于 `.finish/artifacts/`；若该目录同时是 Git 仓库，这些运行数据不应提交。
-
-## 安全边界
-
-- 全部 Role 共用同一程序化 ReAct 循环，供应商 SDK 只负责模型请求。
-- Provider 流必须产生 `DONE`；截断响应、非法 JSON 或第二次格式失败会安全停止。
-- 多候选模型选择只能在确定性过滤后的集合中选择，越权 Role、工具、预算会被二次校验拒绝。
-- Role 工具上限、实例授权和风险等级在每次工具调用前重新求交集；拒绝产生 `TOOL_REJECTED` 事件。
-- 文件工具校验工作区真实路径并拒绝符号链接逃逸；大输出保存为 Artifact，只把头尾采样和引用放入上下文。
-- 只有确定性 Verifier 的全部必需标准通过，根 Task 才能进入 `COMPLETED`；模型的局部 `RETURN_RESULT` 不能修改 Task 完成状态。
-- MVP 默认不允许任意外网工具、供应商 Agent SDK、自动 Push、发布或部署。
-- `web.search` 只访问固定搜索端点并返回公开网页的标题、链接和摘要。
-- `web.fetch` 只读访问公开的标准 HTTP/HTTPS URL，拒绝 URL 凭据、本机、私网、链路本地、保留地址、非标准端口及非文本响应，并限制超时、重定向、响应体和输出长度。Shell 仍拒绝网络访问。
-
-## 测试证据
-
-测试包含四家 Provider 流协议契约、DeepSeek/通义兼容契约、三家官方协议适配器共用同一 Runtime 的只读工具循环、Worker 修复预置失败测试、Explorer Artifact、Capability 降级、模型候选越权、格式修复、截断流、工具权限和 Shell allow policy，M3 的 Dispatch 越权与凭证重放、深度/并发/循环目标拒绝、父子预算预留与返还、取消传播、完成门禁与停滞恢复测试，以及 M4 的 Checkpoint 跨进程恢复、副作用幂等去重、崩溃恢复、暂停安全停止与预算账本守恒测试。
-
-已配置 DeepSeek 密钥的环境可运行在线冒烟（真实模型只读工具调用循环）：
-
-```bash
-set -a; source ~/.finish/model-keys.env; set +a
-npx tsx scripts/m2-online-smoke.ts
-```
-
-协议级测试可完全离线复现；在线冒烟属于环境验证。M2/M3 验收记录会明确区分这两类证据。
-
-完整设计、里程碑和回退策略见 `LOOP_AGENT_DESIGN.md` 与 `docs/`。
+The code is currently private and unreleased (`UNLICENSED` in `package.json`).
+A license will be chosen before any public distribution.
